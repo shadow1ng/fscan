@@ -100,6 +100,8 @@ func MatchEnhancedFingerprints(body []byte, headers string, favicon FaviconHashe
 	}
 
 	bodyStr := string(body)
+	bodyLower := strings.ToLower(bodyStr)
+	headersLower := strings.ToLower(headers)
 	fingerprints := enhancedDB.Fingerprints
 	total := len(fingerprints)
 
@@ -115,8 +117,8 @@ func MatchEnhancedFingerprints(body []byte, headers string, favicon FaviconHashe
 	// 每个 worker 处理的指纹数量
 	chunkSize := (total + workers - 1) / workers
 
-	// 结果收集 channel（带优先级信息）
-	resultCh := make(chan fingerprintMatch, total)
+	// 每个 worker 写入独立分片，避免分配大容量 channel 与额外关闭协程
+	workerMatches := make([][]fingerprintMatch, workers)
 	var wg sync.WaitGroup
 
 	// 启动 worker
@@ -131,36 +133,34 @@ func MatchEnhancedFingerprints(body []byte, headers string, favicon FaviconHashe
 		}
 
 		wg.Add(1)
-		go func(fps []*EnhancedFingerprint) {
+		go func(idx int, fps []*EnhancedFingerprint) {
 			defer wg.Done()
+			var local []fingerprintMatch
 			for _, fp := range fps {
 				if len(fp.HTTP) == 0 {
 					continue
 				}
 				httpRule := fp.HTTP[0]
 				for _, matcher := range httpRule.Matchers {
-					if matchMatcher(matcher, bodyStr, headers, favicon) {
-						resultCh <- fingerprintMatch{
+					if matchMatcherPrecomputed(matcher, bodyStr, bodyLower, headers, headersLower, favicon) {
+						local = append(local, fingerprintMatch{
 							Name:     fp.Info.Name,
 							Priority: calcPriority(fp, matcher.Type),
-						}
+						})
 						break
 					}
 				}
 			}
-		}(fingerprints[start:end])
+			workerMatches[idx] = local
+		}(i, fingerprints[start:end])
 	}
 
-	// 等待所有 worker 完成后关闭 channel
-	go func() {
-		wg.Wait()
-		close(resultCh)
-	}()
+	wg.Wait()
 
 	// 收集结果
 	var matches []fingerprintMatch
-	for m := range resultCh {
-		matches = append(matches, m)
+	for _, local := range workerMatches {
+		matches = append(matches, local...)
 	}
 
 	// 按优先级排序（降序）
@@ -214,10 +214,21 @@ func matchMatcher(matcher struct {
 	CaseInsensitive bool     `json:"case-insensitive"`
 	Condition       string   `json:"condition"`
 }, body, headers string, favicon FaviconHashes) bool {
+	return matchMatcherPrecomputed(matcher, body, "", headers, "", favicon)
+}
 
+func matchMatcherPrecomputed(matcher struct {
+	Type            string   `json:"type"`
+	Words           []string `json:"words"`
+	Regex           []string `json:"regex"`
+	Hash            []string `json:"hash"`
+	Part            string   `json:"part"`
+	CaseInsensitive bool     `json:"case-insensitive"`
+	Condition       string   `json:"condition"`
+}, body, bodyLower, headers, headersLower string, favicon FaviconHashes) bool {
 	switch matcher.Type {
 	case "word":
-		return matchWords(matcher, body, headers)
+		return matchWordsPrecomputed(matcher, body, bodyLower, headers, headersLower)
 	case "regex":
 		return matchRegex(matcher, body, headers)
 	case "favicon":
@@ -237,16 +248,40 @@ func matchWords(matcher struct {
 	CaseInsensitive bool     `json:"case-insensitive"`
 	Condition       string   `json:"condition"`
 }, body, headers string) bool {
+	return matchWordsPrecomputed(matcher, body, "", headers, "")
+}
 
-	// 确定匹配目标
-	target := body
+func matchWordsPrecomputed(matcher struct {
+	Type            string   `json:"type"`
+	Words           []string `json:"words"`
+	Regex           []string `json:"regex"`
+	Hash            []string `json:"hash"`
+	Part            string   `json:"part"`
+	CaseInsensitive bool     `json:"case-insensitive"`
+	Condition       string   `json:"condition"`
+}, body, bodyLower, headers, headersLower string) bool {
+	// 确定匹配目标（优先使用预计算的小写副本，避免每条规则重复拷贝完整 Body）
+	var target string
 	if matcher.Part == "header" {
-		target = headers
-	}
-
-	// CaseInsensitive: target 转小写一次，Words 已在加载时预处理（直接调用时也兼容未预处理的词）
-	if matcher.CaseInsensitive {
-		target = strings.ToLower(target)
+		if matcher.CaseInsensitive {
+			if headersLower != "" || headers == "" {
+				target = headersLower
+			} else {
+				target = strings.ToLower(headers)
+			}
+		} else {
+			target = headers
+		}
+	} else {
+		if matcher.CaseInsensitive {
+			if bodyLower != "" || body == "" {
+				target = bodyLower
+			} else {
+				target = strings.ToLower(body)
+			}
+		} else {
+			target = body
+		}
 	}
 
 	// 默认condition为or

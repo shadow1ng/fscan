@@ -61,20 +61,28 @@ func run() int {
 		return 1
 	}
 
-	// 设置信号处理，确保 Ctrl+C 时能正确保存结果
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM)
+	// 设置信号处理：首次 Ctrl+C 通过 context 优雅取消并落盘；再次 Ctrl+C 立即强退
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	go func() {
-		<-sigChan
+		<-ctx.Done()
 		common.LogInfo(i18n.GetText("received_exit_signal"))
-		_ = common.Cleanup() // 确保结果写入磁盘
-		os.Exit(130)         // 128 + SIGINT(2) = 130，标准的中断退出码
+		// 监听二次中断信号以防底层阻塞无法退出
+		forceSig := make(chan os.Signal, 1)
+		signal.Notify(forceSig, os.Interrupt, syscall.SIGTERM)
+		defer signal.Stop(forceSig)
+		<-forceSig
+		_ = common.Cleanup()
+		os.Exit(130)
 	}()
 	defer func() { _ = common.Cleanup() }()
 	defer common.CloseLogger()
 
 	// 执行扫描
-	if _, err := core.RunScan(context.Background(), *result.Info, result.Session); err != nil {
+	if _, err := core.RunScan(ctx, *result.Info, result.Session); err != nil {
+		if ctx.Err() != nil {
+			return 130
+		}
 		common.LogError(i18n.Tr("error_generic", err))
 		return 1
 	}

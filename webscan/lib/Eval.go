@@ -486,7 +486,7 @@ func DoRequest(req *http.Request, redirect bool, session *common.ScanSession) (*
 			if err != nil {
 				reason = err.Error()
 			}
-			common.LogError(i18n.Tr("webscan_request_restricted", req.URL.String(), reason))
+			session.LogError(i18n.Tr("webscan_request_restricted", req.URL.String(), reason))
 			return nil, fmt.Errorf("%s", i18n.Tr("network_rate_limited", reason))
 		}
 	} else {
@@ -502,11 +502,7 @@ func DoRequest(req *http.Request, redirect bool, session *common.ScanSession) (*
 		err   error
 	)
 
-	if redirect {
-		oResp, err = requestClient(true).Do(req)
-	} else {
-		oResp, err = requestClient(false).Do(req)
-	}
+	oResp, err = GetSessionHTTPClient(session, redirect, false).Do(req)
 
 	// 标准TLS握手级别失败时，尝试国密TLS客户端
 	// 跳过连接超时、拒绝等非 TLS 相关错误，避免无意义的国密握手尝试
@@ -516,17 +512,9 @@ func DoRequest(req *http.Request, redirect bool, session *common.ScanSession) (*
 				req.Body = body
 			}
 		}
-		if redirect {
-			if clientGM := gmRequestClient(true); clientGM != nil {
-				if oResp2, err2 := clientGM.Do(req); err2 == nil {
-					oResp, err = oResp2, nil
-				}
-			}
-		} else {
-			if clientGM := gmRequestClient(false); clientGM != nil {
-				if oResp2, err2 := clientGM.Do(req); err2 == nil {
-					oResp, err = oResp2, nil
-				}
+		if clientGM := GetSessionHTTPClient(session, redirect, true); clientGM != nil {
+			if oResp2, err2 := clientGM.Do(req); err2 == nil {
+				oResp, err = oResp2, nil
 			}
 		}
 	}

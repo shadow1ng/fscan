@@ -306,6 +306,15 @@ func (s *Scanner) scanOne(ctx context.Context, target Target, sink common.Result
 	if err != nil {
 		return core.ScanReport{}, err
 	}
+	// 直接注入强类型凭据，避免通过 FlagVars 逗号拼接导致含逗号的用户名/密码被错误拆分
+	if len(s.config.Usernames) > 0 {
+		for serviceName := range cfg.Credentials.Userdict {
+			cfg.Credentials.Userdict[serviceName] = append([]string(nil), s.config.Usernames...)
+		}
+	}
+	if len(s.config.Passwords) > 0 {
+		cfg.Credentials.Passwords = append([]string(nil), s.config.Passwords...)
+	}
 	if len(s.config.UserPassPairs) > 0 {
 		cfg.Credentials.UserPassPairs = make([]commonconfig.CredentialPair, 0, len(s.config.UserPassPairs))
 		for _, pair := range s.config.UserPassPairs {
@@ -314,6 +323,11 @@ func (s *Scanner) scanOne(ctx context.Context, target Target, sink common.Result
 				Password: pair.Password,
 			})
 		}
+	} else if len(s.config.Usernames) == 1 && len(s.config.Passwords) == 1 {
+		cfg.Credentials.UserPassPairs = []commonconfig.CredentialPair{{
+			Username: s.config.Usernames[0],
+			Password: s.config.Passwords[0],
+		}}
 	}
 	cfg.Output.DisableSave = true
 	cfg.Output.Silent = true
@@ -430,7 +444,7 @@ func buildFlagVars(config Config, target Target) *common.FlagVars {
 		PocName:             config.POCName,
 		PocFull:             config.POCFull,
 		PocNum:              pocConcurrency,
-		DisablePocScan:      config.DisablePOCScan,
+		DisablePocScan:      config.DisablePOCScan || !config.AllowUnsafePlugins,
 		PacketRateLimit:     config.PacketRateLimit,
 		MaxPacketCount:      config.MaxPacketCount,
 		ICMPRate:            icmpRate,

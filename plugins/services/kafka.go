@@ -29,7 +29,6 @@ func NewKafkaPlugin() *KafkaPlugin {
 
 func (p *KafkaPlugin) Scan(ctx context.Context, info *common.HostInfo, session *common.ScanSession) *ScanResult {
 	config := session.Config
-	state := session.State
 	if config.DisableBrute {
 		return p.identifyService(ctx, info, session)
 	}
@@ -45,7 +44,7 @@ func (p *KafkaPlugin) Scan(ctx context.Context, info *common.HostInfo, session *
 		}
 	}
 
-	authFn := p.createAuthFunc(info, config, state)
+	authFn := p.createAuthFunc(info, session)
 	testConfig := DefaultConcurrentTestConfigWithTarget(config, info)
 
 	result := TestCredentialsConcurrently(ctx, credentials, authFn, "kafka", testConfig)
@@ -57,20 +56,21 @@ func (p *KafkaPlugin) Scan(ctx context.Context, info *common.HostInfo, session *
 	return result
 }
 
-func (p *KafkaPlugin) createAuthFunc(info *common.HostInfo, config *common.Config, state *common.State) AuthFunc {
+func (p *KafkaPlugin) createAuthFunc(info *common.HostInfo, session *common.ScanSession) AuthFunc {
 	return func(ctx context.Context, cred Credential) *AuthResult {
-		return p.doKafkaAuth(ctx, info, cred, config, state)
+		return p.doKafkaAuth(ctx, info, cred, session)
 	}
 }
 
 // ── raw TCP Kafka 实现 ──────────────────────────────────────────
 
-func (p *KafkaPlugin) doKafkaAuth(ctx context.Context, info *common.HostInfo, cred Credential, config *common.Config, state *common.State) *AuthResult {
+func (p *KafkaPlugin) doKafkaAuth(ctx context.Context, info *common.HostInfo, cred Credential, session *common.ScanSession) *AuthResult {
+	config := session.Config
+	state := session.State
 	target := info.Target()
 	timeout := config.ModuleTimeout()
 
-	dialer := net.Dialer{Timeout: timeout}
-	conn, err := dialer.DialContext(ctx, "tcp", target)
+	conn, err := dialServiceTCP(ctx, session, target, timeout)
 	if err != nil {
 		state.IncrementTCPFailedPacketCount()
 		return &AuthResult{
@@ -244,10 +244,8 @@ func (p *KafkaPlugin) identifyService(ctx context.Context, info *common.HostInfo
 	target := info.Target()
 	timeout := config.ModuleTimeout()
 
-	dialer := net.Dialer{Timeout: timeout}
-	conn, err := dialer.DialContext(ctx, "tcp", target)
+	conn, err := dialServiceTCP(ctx, session, target, timeout)
 	if err != nil {
-		state.IncrementTCPFailedPacketCount()
 		return &ScanResult{
 			Success: false,
 			Service: "kafka",

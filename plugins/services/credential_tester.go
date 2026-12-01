@@ -3,9 +3,11 @@ package services
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -327,7 +329,13 @@ func workerTestCredentials(
 		case ErrorTypeNetwork:
 			consecutiveNetErrors++
 		case ErrorTypeThrottle:
-			time.Sleep(500 * time.Millisecond)
+			timer := time.NewTimer(500 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
 		default:
 			consecutiveNetErrors = 0
 		}
@@ -429,18 +437,27 @@ func ClassifyError(err error, authKeywords, networkKeywords []string) ErrorType 
 		return ErrorTypeUnknown
 	}
 
-	errStr := err.Error()
+	errLower := strings.ToLower(err.Error())
 
-	// 先检查认证错误
+	// 先检查认证错误（避免包装了 io.EOF / net.Error 的认证拒绝被误判为网络错误）
 	for _, keyword := range authKeywords {
-		if containsIgnoreCase(errStr, keyword) {
+		if keyword != "" && strings.Contains(errLower, strings.ToLower(keyword)) {
 			return ErrorTypeAuth
 		}
 	}
 
-	// 再检查网络错误
+	// 优先使用结构化错误类型判断标准网络/超时错误
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return ErrorTypeNetwork
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		return ErrorTypeNetwork
+	}
+
+	// 再按关键字兜底检查网络错误
 	for _, keyword := range networkKeywords {
-		if containsIgnoreCase(errStr, keyword) {
+		if keyword != "" && strings.Contains(errLower, strings.ToLower(keyword)) {
 			return ErrorTypeNetwork
 		}
 	}
@@ -448,48 +465,12 @@ func ClassifyError(err error, authKeywords, networkKeywords []string) ErrorType 
 	return ErrorTypeUnknown
 }
 
-// containsIgnoreCase 忽略大小写的字符串包含检查
 func containsIgnoreCase(s, substr string) bool {
-	return len(s) >= len(substr) &&
-		(s == substr ||
-			len(substr) == 0 ||
-			findIgnoreCase(s, substr) >= 0)
+	return strings.Contains(strings.ToLower(s), strings.ToLower(substr))
 }
 
-// findIgnoreCase 忽略大小写查找子串
-func findIgnoreCase(s, substr string) int {
-	if len(substr) == 0 {
-		return 0
-	}
-	if len(substr) > len(s) {
-		return -1
-	}
-	for i := 0; i <= len(s)-len(substr); i++ {
-		if matchIgnoreCase(s[i:i+len(substr)], substr) {
-			return i
-		}
-	}
-	return -1
-}
-
-// matchIgnoreCase 忽略大小写比较
 func matchIgnoreCase(a, b string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := 0; i < len(a); i++ {
-		ca, cb := a[i], b[i]
-		if ca >= 'A' && ca <= 'Z' {
-			ca += 'a' - 'A'
-		}
-		if cb >= 'A' && cb <= 'Z' {
-			cb += 'a' - 'A'
-		}
-		if ca != cb {
-			return false
-		}
-	}
-	return true
+	return strings.EqualFold(a, b)
 }
 
 // =============================================================================

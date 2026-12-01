@@ -24,7 +24,6 @@ func NewOraclePlugin() *OraclePlugin {
 
 func (p *OraclePlugin) Scan(ctx context.Context, info *common.HostInfo, session *common.ScanSession) *ScanResult {
 	config := session.Config
-	state := session.State
 	target := info.Target()
 
 	if config.DisableBrute {
@@ -47,7 +46,7 @@ func (p *OraclePlugin) Scan(ctx context.Context, info *common.HostInfo, session 
 	}
 
 	// 使用公共框架进行并发凭据测试
-	authFn := p.createAuthFunc(info, config, state)
+	authFn := p.createAuthFunc(info, session)
 	testConfig := DefaultConcurrentTestConfigWithTarget(config, info)
 
 	result := TestCredentialsConcurrently(ctx, credentials, authFn, "oracle", testConfig)
@@ -60,19 +59,21 @@ func (p *OraclePlugin) Scan(ctx context.Context, info *common.HostInfo, session 
 }
 
 // createAuthFunc 创建Oracle认证函数
-func (p *OraclePlugin) createAuthFunc(info *common.HostInfo, config *common.Config, state *common.State) AuthFunc {
+func (p *OraclePlugin) createAuthFunc(info *common.HostInfo, session *common.ScanSession) AuthFunc {
 	return func(ctx context.Context, cred Credential) *AuthResult {
-		return p.doOracleAuth(ctx, info, cred, config, state)
+		return p.doOracleAuth(ctx, info, cred, session)
 	}
 }
 
 // doOracleAuth 执行 Oracle 认证（raw TNS 协议）
-func (p *OraclePlugin) doOracleAuth(ctx context.Context, info *common.HostInfo, cred Credential, config *common.Config, state *common.State) *AuthResult {
+func (p *OraclePlugin) doOracleAuth(ctx context.Context, info *common.HostInfo, cred Credential, session *common.ScanSession) *AuthResult {
+	config := session.Config
+	state := session.State
 	serviceNames := []string{"XE", "ORCL", "XEPDB1"}
 
 	for _, serviceName := range serviceNames {
 		connectCtx, cancel := context.WithTimeout(ctx, config.ModuleTimeout())
-		err := oracleRawAuth(connectCtx, info.Host, info.Port, serviceName, cred.Username, cred.Password, config.ModuleTimeout())
+		err := oracleRawAuthWithSession(connectCtx, session, info.Host, info.Port, serviceName, cred.Username, cred.Password, config.ModuleTimeout())
 		cancel()
 		if err == nil {
 			state.IncrementTCPSuccessPacketCount()
@@ -123,8 +124,6 @@ func classifyOracleErrorType(err error) ErrorType {
 
 // testUnauthorizedAccess 测试Oracle未授权访问
 func (p *OraclePlugin) testUnauthorizedAccess(ctx context.Context, info *common.HostInfo, session *common.ScanSession) *ScanResult {
-	config := session.Config
-	state := session.State
 	target := info.Target()
 
 	defaultAccounts := []Credential{
@@ -134,7 +133,7 @@ func (p *OraclePlugin) testUnauthorizedAccess(ctx context.Context, info *common.
 	}
 
 	for _, cred := range defaultAccounts {
-		result := p.doOracleAuth(ctx, info, cred, config, state)
+		result := p.doOracleAuth(ctx, info, cred, session)
 		if result.Success {
 			if result.Conn != nil {
 				_ = result.Conn.Close()

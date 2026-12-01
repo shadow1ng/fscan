@@ -32,7 +32,7 @@ const (
 	ProxySocks5URL = "socks5://127.0.0.1:1080"
 )
 
-var gmtlsStdoutMu sync.Mutex
+var clientMu sync.RWMutex
 
 // 全局HTTP客户端变量
 var (
@@ -43,6 +43,127 @@ var (
 	dialTimeout        = 5 * time.Second // 连接超时时间
 	keepAlive          = 5 * time.Second // 连接保持时间
 )
+
+// HTTPClientSet 封装单次扫描会话独立的 HTTP/国密客户端集合，避免并发扫描互相覆写全局客户端。
+type HTTPClientSet struct {
+	Client             *http.Client
+	ClientNoRedirect   *http.Client
+	ClientGM           *http.Client
+	ClientNoRedirectGM *http.Client
+}
+
+// Get 根据是否跟随重定向和是否国密返回对应客户端
+func (s *HTTPClientSet) Get(followRedirect, isGM bool) *http.Client {
+	if s == nil {
+		return nil
+	}
+	switch {
+	case isGM && followRedirect:
+		return s.ClientGM
+	case isGM && !followRedirect:
+		return s.ClientNoRedirectGM
+	case !isGM && followRedirect:
+		return s.Client
+	default:
+		return s.ClientNoRedirect
+	}
+}
+
+// Close 释放客户端集合持有的空闲连接
+func (s *HTTPClientSet) Close() {
+	if s == nil {
+		return
+	}
+	if s.Client != nil {
+		if tr, ok := s.Client.Transport.(*http.Transport); ok {
+			tr.CloseIdleConnections()
+		}
+	}
+	if s.ClientGM != nil {
+		if tr, ok := s.ClientGM.Transport.(*http.Transport); ok {
+			tr.CloseIdleConnections()
+		}
+	}
+}
+
+// GetHTTPClient 线程安全地获取全局 HTTP 客户端（未初始化时回退到默认客户端，避免 nil panic）
+func GetHTTPClient(followRedirect, isGM bool) *http.Client {
+	clientMu.RLock()
+	var c *http.Client
+	switch {
+	case isGM && followRedirect:
+		c = ClientGM
+	case isGM && !followRedirect:
+		c = ClientNoRedirectGM
+	case !isGM && followRedirect:
+		c = Client
+	default:
+		c = ClientNoRedirect
+	}
+	clientMu.RUnlock()
+	if c != nil {
+		return c
+	}
+	if isGM {
+		return nil
+	}
+	fallback := &http.Client{Timeout: dialTimeout}
+	if !followRedirect {
+		fallback.CheckRedirect = func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}
+	}
+	return fallback
+}
+
+// GetSessionHTTPClient 优先从 ScanSession 获取独立 HTTP 客户端，未绑定时回退全局客户端
+func GetSessionHTTPClient(session *common.ScanSession, followRedirect, isGM bool) *http.Client {
+	if session != nil {
+		if set, ok := session.HTTPClients().(*HTTPClientSet); ok && set != nil {
+			if c := set.Get(followRedirect, isGM); c != nil {
+				return c
+			}
+		}
+	}
+	return GetHTTPClient(followRedirect, isGM)
+}
+
+// NewHTTPClientSet 为单个扫描配置构建独立的 HTTP 客户端集合（不修改全局变量）
+func NewHTTPClientSet(cfg *common.Config) (*HTTPClientSet, error) {
+	pocNum := cfg.POC.Num
+	if pocNum == 0 {
+		pocNum = 20
+	}
+	set, err := buildHTTPClientSet(pocNum, cfg.Network.HTTPProxy, cfg.Network.WebTimeout, cfg.Network.MaxRedirects, &cfg.Network)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", i18n.GetText("webscan_http_client_init_failed"), err)
+	}
+	return set, nil
+}
+
+// InitSessionHTTP 为 ScanSession 初始化并绑定独立 HTTP 客户端集合（并发安全）
+func InitSessionHTTP(session *common.ScanSession) (*HTTPClientSet, error) {
+	if session == nil || session.Config == nil {
+		return nil, fmt.Errorf("nil scan session")
+	}
+	set, err := NewHTTPClientSet(session.Config)
+	if err != nil {
+		return nil, err
+	}
+	session.SetHTTPClients(set)
+
+	// 兼容仍直接访问全局 lib.Client 的遗留路径：仅在全局未初始化时填充，不覆写已有客户端
+	clientMu.Lock()
+	if Client == nil {
+		Client = set.Client
+		ClientNoRedirect = set.ClientNoRedirect
+		ClientGM = set.ClientGM
+		ClientNoRedirectGM = set.ClientNoRedirectGM
+	}
+	clientMu.Unlock()
+
+	return set, nil
+}
 
 // Inithttp 初始化HTTP客户端配置
 func Inithttp(cfg *common.Config) error {
@@ -87,7 +208,7 @@ func configureHTTPProxy(tr *http.Transport, legacyProxy string, networkConfig *c
 			proxyConfig.Address = networkConfig.Socks5Proxy
 		}
 
-		proxyManager := proxy.NewProxyManager(proxyConfig)
+		proxyManager, _ := proxy.NewIsolatedProxyManager(proxyConfig, false)
 		proxyDialer, err := proxyManager.GetDialer()
 		if err != nil {
 			return fmt.Errorf("%s: %w", i18n.GetText("webscan_socks5_proxy_config_failed"), err)
@@ -138,8 +259,36 @@ func normalizeHTTPProxyURL(proxyURL string) string {
 	return "http://" + proxyURL
 }
 
-// InitHTTPClient 创建HTTP客户端
+// InitHTTPClient 创建并更新全局 HTTP 客户端（兼容旧入口）
 func InitHTTPClient(ThreadsNum int, DownProxy string, Timeout time.Duration, maxRedirects int, networkConfig *common.NetworkConfig) error {
+	set, err := buildHTTPClientSet(ThreadsNum, DownProxy, Timeout, maxRedirects, networkConfig)
+	if err != nil {
+		return err
+	}
+
+	clientMu.Lock()
+	oldClient, oldClientGM := Client, ClientGM
+	Client = set.Client
+	ClientNoRedirect = set.ClientNoRedirect
+	ClientGM = set.ClientGM
+	ClientNoRedirectGM = set.ClientNoRedirectGM
+	clientMu.Unlock()
+
+	if oldClient != nil {
+		if oldTr, ok := oldClient.Transport.(*http.Transport); ok {
+			oldTr.CloseIdleConnections()
+		}
+	}
+	if oldClientGM != nil {
+		if oldTr, ok := oldClientGM.Transport.(*http.Transport); ok {
+			oldTr.CloseIdleConnections()
+		}
+	}
+
+	return nil
+}
+
+func buildHTTPClientSet(ThreadsNum int, DownProxy string, Timeout time.Duration, maxRedirects int, networkConfig *common.NetworkConfig) (*HTTPClientSet, error) {
 	// 配置基础连接参数
 	dialer := &net.Dialer{
 		Timeout:   dialTimeout,
@@ -176,11 +325,11 @@ func InitHTTPClient(ThreadsNum int, DownProxy string, Timeout time.Duration, max
 
 	// 统一配置代理
 	if err := configureHTTPProxy(tr, DownProxy, networkConfig); err != nil {
-		return err
+		return nil, err
 	}
 
 	// 创建标准HTTP客户端（限制重定向次数）
-	Client = &http.Client{
+	newClient := &http.Client{
 		Transport: tr,
 		Timeout:   Timeout,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
@@ -192,33 +341,36 @@ func InitHTTPClient(ThreadsNum int, DownProxy string, Timeout time.Duration, max
 	}
 
 	// 创建不跟随重定向的HTTP客户端
-	ClientNoRedirect = &http.Client{
+	newClientNoRedirect := &http.Client{
 		Transport:     tr,
 		Timeout:       Timeout,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error { return http.ErrUseLastResponse },
 	}
 
-	// 创建国密TLS客户端（用于连接国密HTTPS站点）
+	// 创建国密TLS客户端（复用 tr.DialContext 以继承代理配置与 ctx 取消，不再劫持进程 os.Stdout）
+	baseDialContext := tr.DialContext
 	trGM := &http.Transport{
+		Proxy: tr.Proxy,
 		DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			dialer := &net.Dialer{
-				Timeout:   dialTimeout,
-				KeepAlive: keepAlive,
+			rawConn, err := baseDialContext(ctx, network, addr)
+			if err != nil {
+				return nil, err
 			}
-			// 抑制 gmtls 库的 fmt.Println("handshake error") 噪声
-			gmtlsStdoutMu.Lock()
-			orig := os.Stdout
-			if devNull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0); err == nil {
-				os.Stdout = devNull
-				defer devNull.Close()
+			if deadline, ok := ctx.Deadline(); ok {
+				_ = rawConn.SetDeadline(deadline)
+			} else {
+				_ = rawConn.SetDeadline(time.Now().Add(dialTimeout))
 			}
-			conn, err := gmtls.DialWithDialer(dialer, network, addr, &gmtls.Config{
+			gmConn := gmtls.Client(rawConn, &gmtls.Config{
 				GMSupport:          gmtls.NewGMSupport(),
 				InsecureSkipVerify: true,
 			})
-			os.Stdout = orig
-			gmtlsStdoutMu.Unlock()
-			return conn, err
+			if err := gmConn.Handshake(); err != nil {
+				_ = rawConn.Close()
+				return nil, err
+			}
+			_ = rawConn.SetDeadline(time.Time{})
+			return gmConn, nil
 		},
 		MaxConnsPerHost:     20,
 		MaxIdleConns:        20,
@@ -228,7 +380,7 @@ func InitHTTPClient(ThreadsNum int, DownProxy string, Timeout time.Duration, max
 		DisableKeepAlives:   false,
 	}
 
-	ClientGM = &http.Client{
+	newClientGM := &http.Client{
 		Transport: trGM,
 		Timeout:   Timeout,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
@@ -239,13 +391,18 @@ func InitHTTPClient(ThreadsNum int, DownProxy string, Timeout time.Duration, max
 		},
 	}
 
-	ClientNoRedirectGM = &http.Client{
+	newClientNoRedirectGM := &http.Client{
 		Transport:     trGM,
 		Timeout:       Timeout,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error { return http.ErrUseLastResponse },
 	}
 
-	return nil
+	return &HTTPClientSet{
+		Client:             newClient,
+		ClientNoRedirect:   newClientNoRedirect,
+		ClientGM:           newClientGM,
+		ClientNoRedirectGM: newClientNoRedirectGM,
+	}, nil
 }
 
 // Poc 定义漏洞检测配置结构

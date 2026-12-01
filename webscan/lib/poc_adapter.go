@@ -247,28 +247,43 @@ func (n *NucleiPocAdapter) ToFscanPoc() (*Poc, error) {
 			paths = []string{"{{BaseURL}}"}
 		}
 
-		for _, path := range paths {
-			rule := Rules{
-				Method:  method,
-				Path:    normalizeNucleiPath(path),
-				Headers: httpReq.Headers,
-				Body:    httpReq.Body,
-			}
+		// 转换matchers为expression
+		expr := "response.status == 200"
+		if len(httpReq.Matchers) > 0 {
+			expr = convertNucleiMatchers(httpReq.Matchers, httpReq.MatchersCondition)
+		}
 
-			// 转换matchers为expression
-			if len(httpReq.Matchers) > 0 {
-				expr := convertNucleiMatchers(httpReq.Matchers, httpReq.MatchersCondition)
-				rule.Expression = expr
-			} else {
-				// 默认检查200状态码
-				rule.Expression = "response.status == 200"
+		// Nuclei 中单个 HTTP 块配置多个 path 表示 OR 语义（任一路径命中即成功），
+		// 而 fscan 的 poc.Rules 是 AND 语义、poc.Groups 是 OR 语义。
+		if len(paths) > 1 && len(n.HTTP) == 1 {
+			for i, path := range paths {
+				rule := Rules{
+					Method:     method,
+					Path:       normalizeNucleiPath(path),
+					Headers:    httpReq.Headers,
+					Body:       httpReq.Body,
+					Expression: expr,
+				}
+				poc.Groups = append(poc.Groups, RuleItem{
+					Key:   fmt.Sprintf("path-%d", i),
+					Value: []Rules{rule},
+				})
 			}
-
-			poc.Rules = append(poc.Rules, rule)
+		} else {
+			for _, path := range paths {
+				rule := Rules{
+					Method:     method,
+					Path:       normalizeNucleiPath(path),
+					Headers:    httpReq.Headers,
+					Body:       httpReq.Body,
+					Expression: expr,
+				}
+				poc.Rules = append(poc.Rules, rule)
+			}
 		}
 	}
 
-	if len(poc.Rules) == 0 {
+	if len(poc.Rules) == 0 && len(poc.Groups) == 0 {
 		return nil, fmt.Errorf("%s", i18n.GetText("webscan_nuclei_no_http_rules"))
 	}
 
@@ -310,11 +325,11 @@ func convertNucleiMatchers(matchers []NucleiMatcher, matchersCondition string) s
 			matcherConds = append(matcherConds, "false")
 		}
 
-		// 单个matcher内的条件组合
+		// 单个matcher内的条件组合（Nuclei 规范默认 OR，显式指定 and 时为 AND）
 		if len(matcherConds) > 0 {
-			connector := " && "
-			if strings.EqualFold(m.Condition, "or") {
-				connector = " || "
+			connector := " || "
+			if strings.EqualFold(m.Condition, "and") {
+				connector = " && "
 			}
 
 			var combined string

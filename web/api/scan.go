@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/shadow1ng/fscan/common"
+	"github.com/shadow1ng/fscan/common/output"
 	"github.com/shadow1ng/fscan/core"
 	"github.com/shadow1ng/fscan/web/ws"
 )
@@ -88,7 +89,7 @@ type ScanHandler struct {
 func NewScanHandler(hub *ws.Hub) *ScanHandler {
 	return &ScanHandler{
 		hub:     hub,
-		results: globalResultStore,
+		results: getGlobalResultStore(),
 	}
 }
 
@@ -126,8 +127,9 @@ func (h *ScanHandler) Start(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	startTime := time.Now()
 	h.mu.Lock()
-	h.startTime = time.Now()
+	h.startTime = startTime
 	h.mu.Unlock()
 
 	// 清空旧结果
@@ -136,7 +138,7 @@ func (h *ScanHandler) Start(w http.ResponseWriter, r *http.Request) {
 	// 广播扫描开始
 	h.hub.Broadcast(ws.MsgScanStarted, map[string]interface{}{
 		"host":       req.Host,
-		"start_time": h.startTime,
+		"start_time": startTime,
 	})
 
 	// 异步执行扫描
@@ -144,7 +146,7 @@ func (h *ScanHandler) Start(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"status":     "started",
-		"start_time": h.startTime,
+		"start_time": startTime,
 	})
 }
 
@@ -160,11 +162,11 @@ func (h *ScanHandler) runScan(req ScanRequest) {
 		cancel()
 		h.mu.Lock()
 		h.cancelFn = nil
+		startTime := h.startTime
 		h.mu.Unlock()
-		common.ClearResultCallback()
 		atomic.StoreInt32(&h.state, int32(ScanStateIdle))
 		h.hub.Broadcast(ws.MsgScanCompleted, map[string]interface{}{
-			"duration": time.Since(h.startTime).Seconds(),
+			"duration": time.Since(startTime).Seconds(),
 			"stats":    h.results.Stats(),
 		})
 	}()
@@ -176,24 +178,21 @@ func (h *ScanHandler) runScan(req ScanRequest) {
 	}
 	state := session.State
 
-	// 过渡桥：全局状态同步（待 Phase 5 移除）
-	common.SetGlobalConfig(session.Config)
-	common.SetGlobalState(state)
-
 	// 项目缓存注入：把已知的 host:port 加入扫描目标
 	if req.ProjectID != "" {
-		if cached := globalProjectStore.CachedHostPorts(req.ProjectID); len(cached) > 0 {
+		if cached := getGlobalProjectStore().CachedHostPorts(req.ProjectID); len(cached) > 0 {
 			state.SetHostPorts(append(state.GetHostPorts(), cached...))
 		}
 	}
 
-	// 设置WebSocket结果回调
-	common.SetResultCallback(func(result interface{}) {
+	// 通过会话 ResultSink 直接接收结果并推送 WebSocket（不依赖全局回调与全局单例）
+	session.ResultSink = func(result *output.ScanResult) error {
 		item := h.results.Add(result)
 		if item != nil {
 			h.hub.Broadcast(ws.MsgScanResult, item)
 		}
-	})
+		return nil
+	}
 
 	// 执行扫描
 	if _, err := core.RunScan(ctx, info, session); err != nil && !errors.Is(err, context.Canceled) {
@@ -204,7 +203,7 @@ func (h *ScanHandler) runScan(req ScanRequest) {
 	if req.ProjectID != "" {
 		items := h.results.List()
 		if len(items) > 0 {
-			_ = globalProjectStore.MergeResults(req.ProjectID, items)
+			_ = getGlobalProjectStore().MergeResults(req.ProjectID, items)
 		}
 	}
 }

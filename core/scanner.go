@@ -109,11 +109,13 @@ func RunScan(ctx context.Context, info common.HostInfo, session *common.ScanSess
 	// 设置全局 State（兼容旧代码路径中未传 state 的调用）
 	SetGlobalState(state)
 
-	// 初始化HTTP客户端（静默，无需日志）
-	if err := lib.Inithttp(config); err != nil {
+	// 初始化会话级 HTTP 客户端（并发扫描互相隔离，结束时释放空闲连接）
+	httpClients, err := lib.InitSessionHTTP(session)
+	if err != nil {
 		session.LogError(i18n.Tr("http_client_init_failed", err))
 		return buildScanReport(state, start), fmt.Errorf("initialize http client: %w", err)
 	}
+	defer httpClients.Close()
 
 	// 选择策略
 	strategy := selectStrategy(config, state, info)
@@ -149,6 +151,7 @@ func RunScan(ctx context.Context, info common.HostInfo, session *common.ScanSess
 			session.LogInfo(i18n.GetText("received_exit_signal"))
 		case <-ctx.Done():
 		}
+		signal.Stop(sigChan)
 		cancel()
 		time.Sleep(500 * time.Millisecond)
 	}

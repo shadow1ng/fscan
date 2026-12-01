@@ -115,7 +115,7 @@ func TestServiceScanUsesSessionCache(t *testing.T) {
 	state := common.NewState()
 	state.SetHostPorts([]string{"127.0.0.1:10003"})
 	CacheServiceInfoWithState(state, "127.0.0.1", 10003, &ServiceInfo{Name: name})
-	previous := globalState
+	previous := globalState.Load()
 	SetGlobalState(common.NewState())
 	t.Cleanup(func() { SetGlobalState(previous) })
 	session := common.NewScanSession(cfg, state, flags)

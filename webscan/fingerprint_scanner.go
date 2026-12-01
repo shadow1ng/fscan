@@ -51,6 +51,7 @@ func InfoCheck(URL string, CheckData *[]CheckDatas) []string {
 // matchByRegex 使用正则规则匹配指纹
 func matchByRegex(data CheckDatas) []string {
 	var matched []string
+	bodyStr := string(data.Body)
 
 	for _, rule := range fingerprint.RuleDatas {
 		// 跳过编译失败的规则
@@ -62,7 +63,7 @@ func matchByRegex(data CheckDatas) []string {
 		var isMatch bool
 		switch rule.Type {
 		case "code":
-			isMatch = rule.Compiled.MatchString(string(data.Body))
+			isMatch = rule.Compiled.MatchString(bodyStr)
 		default:
 			isMatch = rule.Compiled.MatchString(data.Headers)
 		}

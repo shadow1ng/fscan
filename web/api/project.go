@@ -32,16 +32,23 @@ type ProjectStore struct {
 	dir      string
 }
 
-var globalProjectStore *ProjectStore
+var (
+	globalProjectStoreOnce sync.Once
+	globalProjectStore     *ProjectStore
+)
 
-func init() {
-	home, _ := os.UserHomeDir()
-	dir := filepath.Join(home, ".fscan", "projects")
-	globalProjectStore = &ProjectStore{
-		projects: make(map[string]*ProjectCache),
-		dir:      dir,
-	}
-	globalProjectStore.loadAll()
+func getGlobalProjectStore() *ProjectStore {
+	globalProjectStoreOnce.Do(func() {
+		home, _ := os.UserHomeDir()
+		dir := filepath.Join(home, ".fscan", "projects")
+		ps := &ProjectStore{
+			projects: make(map[string]*ProjectCache),
+			dir:      dir,
+		}
+		ps.loadAll()
+		globalProjectStore = ps
+	})
+	return globalProjectStore
 }
 
 // loadAll 从磁盘加载所有项目
@@ -204,7 +211,7 @@ type ProjectHandler struct {
 }
 
 func NewProjectHandler() *ProjectHandler {
-	return &ProjectHandler{store: globalProjectStore}
+	return &ProjectHandler{store: getGlobalProjectStore()}
 }
 
 // List 列出所有项目

@@ -883,12 +883,17 @@ func probeSubnets(ctx context.Context, hosts []string, timeout time.Duration, se
 
 	// ── 阶段 1：网关启发式 ──────────────────────────────────
 	// 对每个子网的 .1 和 .254 打多个端口，命中率高且速度极快
+gatewayLoop:
 	for prefix := range subnets {
 		for _, suffix := range gatewayOffsets {
 			gw := prefix + suffix
 			for _, port := range gatewayProbePorts {
+				select {
+				case <-ctx.Done():
+					break gatewayLoop
+				case limiter <- struct{}{}:
+				}
 				wg.Add(1)
-				limiter <- struct{}{}
 				go func(pfx, addr string) {
 					defer func() { <-limiter; wg.Done() }()
 					conn, err := session.DialTCP(ctx, "tcp", addr, subnetProbeTimeout)

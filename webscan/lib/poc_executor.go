@@ -71,6 +71,8 @@ func CheckMultiPoc(req *http.Request, pocs []*Poc, workers int, pocCtx *POCConte
 		workers = 1
 	}
 
+	ctx := req.Context()
+
 	// 创建任务通道，缓冲区大小为POC列表长度
 	tasks := make(chan Task, len(pocs))
 	var wg sync.WaitGroup
@@ -82,11 +84,17 @@ func CheckMultiPoc(req *http.Request, pocs []*Poc, workers int, pocCtx *POCConte
 			defer wg.Done()
 			// 从任务通道循环获取任务
 			for task := range tasks {
+				if ctx.Err() != nil {
+					return
+				}
 				// 执行POC检测，返回是否存在漏洞、错误信息和漏洞名称
 				isVulnerable, vulName, err := executePoc(task.Req, task.Poc, pocCtx)
 
 				// 处理执行过程中的错误
 				if err != nil {
+					if ctx.Err() != nil {
+						return
+					}
 					pocCtx.Session.LogError(i18n.Tr("webscan_poc_exec_error", task.Poc.Name, err))
 					continue
 				}
@@ -101,10 +109,15 @@ func CheckMultiPoc(req *http.Request, pocs []*Poc, workers int, pocCtx *POCConte
 	}
 
 	// 分发所有POC任务到通道
+dispatchLoop:
 	for _, poc := range pocs {
-		tasks <- Task{
+		select {
+		case <-ctx.Done():
+			break dispatchLoop
+		case tasks <- Task{
 			Req: req,
 			Poc: poc,
+		}:
 		}
 	}
 

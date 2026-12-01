@@ -45,9 +45,34 @@ type Message struct {
 
 // Client WebSocket客户端
 type Client struct {
-	hub  *Hub
-	conn *websocket.Conn
-	send chan []byte
+	hub    *Hub
+	conn   *websocket.Conn
+	send   chan []byte
+	mu     sync.Mutex
+	closed bool
+}
+
+func (c *Client) trySend(data []byte) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed {
+		return false
+	}
+	select {
+	case c.send <- data:
+		return true
+	default:
+		return false
+	}
+}
+
+func (c *Client) closeSend() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.closed {
+		c.closed = true
+		close(c.send)
+	}
 }
 
 // Hub 管理所有WebSocket连接
@@ -56,6 +81,8 @@ type Hub struct {
 	broadcast  chan []byte
 	register   chan *Client
 	unregister chan *Client
+	done       chan struct{}
+	stopOnce   sync.Once
 	mu         sync.RWMutex
 }
 
@@ -66,13 +93,30 @@ func NewHub() *Hub {
 		broadcast:  make(chan []byte, 256),
 		register:   make(chan *Client),
 		unregister: make(chan *Client),
+		done:       make(chan struct{}),
 	}
+}
+
+// Stop 优雅停止Hub
+func (h *Hub) Stop() {
+	h.stopOnce.Do(func() {
+		close(h.done)
+	})
 }
 
 // Run 启动Hub
 func (h *Hub) Run() {
 	for {
 		select {
+		case <-h.done:
+			h.mu.Lock()
+			for client := range h.clients {
+				client.closeSend()
+				delete(h.clients, client)
+			}
+			h.mu.Unlock()
+			return
+
 		case client := <-h.register:
 			h.mu.Lock()
 			h.clients[client] = true
@@ -85,24 +129,22 @@ func (h *Hub) Run() {
 				Data:      map[string]string{"status": "connected"},
 			}
 			if data, err := json.Marshal(msg); err == nil {
-				client.send <- data
+				client.trySend(data)
 			}
 
 		case client := <-h.unregister:
 			h.mu.Lock()
 			if _, ok := h.clients[client]; ok {
 				delete(h.clients, client)
-				close(client.send)
+				client.closeSend()
 			}
 			h.mu.Unlock()
 
 		case message := <-h.broadcast:
 			h.mu.Lock()
 			for client := range h.clients {
-				select {
-				case client.send <- message:
-				default:
-					close(client.send)
+				if !client.trySend(message) {
+					client.closeSend()
 					delete(h.clients, client)
 				}
 			}
@@ -119,7 +161,10 @@ func (h *Hub) Broadcast(msgType MessageType, data interface{}) {
 		Data:      data,
 	}
 	if jsonData, err := json.Marshal(msg); err == nil {
-		h.broadcast <- jsonData
+		select {
+		case h.broadcast <- jsonData:
+		case <-h.done:
+		}
 	}
 }
 
@@ -177,7 +222,7 @@ func (c *Client) readPump() {
 					Timestamp: time.Now().UnixMilli(),
 				}
 				if data, err := json.Marshal(pong); err == nil {
-					c.send <- data
+					c.trySend(data)
 				}
 			}
 		}

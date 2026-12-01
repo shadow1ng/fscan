@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
-	"net"
 	"strings"
 	"time"
 
@@ -32,8 +31,6 @@ func NewNetBIOSPlugin() *NetBIOSPlugin {
 
 // Scan 执行NetBIOS扫描 - 收集Windows主机和域信息
 func (p *NetBIOSPlugin) Scan(ctx context.Context, info *common.HostInfo, session *common.ScanSession) *ScanResult {
-	config := session.Config
-	state := session.State
 	target := info.Target()
 
 	// 多模块扫描会共享端口列表，跳过其他模块的端口。
@@ -46,7 +43,7 @@ func (p *NetBIOSPlugin) Scan(ctx context.Context, info *common.HostInfo, session
 
 	if info.Port == 137 {
 		// UDP端口137 - NetBIOS名称服务
-		netbiosInfo, err = p.queryNetBIOSNames(info.Host, config, state)
+		netbiosInfo, err = p.queryNetBIOSNames(ctx, info.Host, session)
 	} else {
 		// TCP端口139 - NetBIOS会话服务
 		netbiosInfo, err = p.queryNetBIOSSession(ctx, info.Host, session)
@@ -149,7 +146,8 @@ func (ni *NetBIOSInfo) Summary() string {
 }
 
 // queryNetBIOSNames 查询NetBIOS名称服务(UDP 137)
-func (p *NetBIOSPlugin) queryNetBIOSNames(host string, config *common.Config, state *common.State) (*NetBIOSInfo, error) {
+func (p *NetBIOSPlugin) queryNetBIOSNames(ctx context.Context, host string, session *common.ScanSession) (*NetBIOSInfo, error) {
+	config := session.Config
 	// NetBIOS名称查询数据包
 	queryPacket := []byte{
 		0x66, 0x66, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -160,11 +158,10 @@ func (p *NetBIOSPlugin) queryNetBIOSNames(host string, config *common.Config, st
 
 	target := fmt.Sprintf("%s:137", host)
 
-	conn, err := net.DialTimeout("udp", target, config.ModuleTimeout())
+	conn, err := session.DialUDP(ctx, target, config.ModuleTimeout())
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", i18n.GetText("netbios_name_connect_failed"), err)
 	}
-	state.IncrementUDPPacketCount()
 	defer func() { _ = conn.Close() }()
 
 	_ = conn.SetDeadline(time.Now().Add(config.ModuleTimeout()))

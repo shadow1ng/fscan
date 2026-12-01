@@ -12,6 +12,8 @@ import (
 	"sort"
 	"time"
 	"unicode/utf16"
+
+	"github.com/shadow1ng/fscan/common"
 )
 
 const (
@@ -75,9 +77,12 @@ func (e mssqlRawError) Error() string {
 }
 
 func mssqlRawLogin(ctx context.Context, host string, port int, username, password string, timeout time.Duration) (*mssqlRawResult, error) {
+	return mssqlRawLoginWithSession(ctx, nil, host, port, username, password, timeout)
+}
+
+func mssqlRawLoginWithSession(ctx context.Context, session *common.ScanSession, host string, port int, username, password string, timeout time.Duration) (*mssqlRawResult, error) {
 	target := net.JoinHostPort(host, fmt.Sprint(port))
-	dialer := net.Dialer{Timeout: timeout}
-	conn, err := dialer.DialContext(ctx, "tcp", target)
+	conn, err := dialServiceTCP(ctx, session, target, timeout)
 	if err != nil {
 		return nil, err
 	}

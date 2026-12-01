@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"net"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -38,7 +37,6 @@ func NewMongoDBPlugin() *MongoDBPlugin {
 
 func (p *MongoDBPlugin) Scan(ctx context.Context, info *common.HostInfo, session *common.ScanSession) *ScanResult {
 	config := session.Config
-	state := session.State
 	target := info.Target()
 
 	if config.DisableBrute {
@@ -69,7 +67,7 @@ func (p *MongoDBPlugin) Scan(ctx context.Context, info *common.HostInfo, session
 		}
 	}
 
-	authFn := p.createAuthFunc(info, config, state)
+	authFn := p.createAuthFunc(info, session)
 	testConfig := DefaultConcurrentTestConfigWithTarget(config, info)
 
 	result := TestCredentialsConcurrently(ctx, credentials, authFn, "mongodb", testConfig)
@@ -81,19 +79,21 @@ func (p *MongoDBPlugin) Scan(ctx context.Context, info *common.HostInfo, session
 	return result
 }
 
-func (p *MongoDBPlugin) createAuthFunc(info *common.HostInfo, config *common.Config, state *common.State) AuthFunc {
+func (p *MongoDBPlugin) createAuthFunc(info *common.HostInfo, session *common.ScanSession) AuthFunc {
 	return func(ctx context.Context, cred Credential) *AuthResult {
-		return p.doMongoDBAuth(ctx, info, cred, config, state)
+		return p.doMongoDBAuth(ctx, info, cred, session)
 	}
 }
 
 // ── raw TCP MongoDB SCRAM 认证 ──────────────────────────────────
 
-func (p *MongoDBPlugin) doMongoDBAuth(ctx context.Context, info *common.HostInfo, cred Credential, config *common.Config, state *common.State) *AuthResult {
+func (p *MongoDBPlugin) doMongoDBAuth(ctx context.Context, info *common.HostInfo, cred Credential, session *common.ScanSession) *AuthResult {
+	config := session.Config
+	state := session.State
 	addr := info.Target()
 	timeout := config.ModuleTimeout()
 
-	conn, err := dialTCP(ctx, addr, timeout)
+	conn, err := dialServiceTCP(ctx, session, addr, timeout)
 	if err != nil {
 		state.IncrementTCPFailedPacketCount()
 		return &AuthResult{Success: false, ErrorType: classifyMongoDBErrorType(err), Error: err}
@@ -552,12 +552,6 @@ func mongoHMAC(key, data []byte) []byte {
 	mac := hmac.New(sha1.New, key)
 	_, _ = mac.Write(data)
 	return mac.Sum(nil)
-}
-
-// dialTCP 带超时的 TCP 连接
-func dialTCP(ctx context.Context, addr string, timeout time.Duration) (net.Conn, error) {
-	dialer := net.Dialer{Timeout: timeout}
-	return dialer.DialContext(ctx, "tcp", addr)
 }
 
 // randomString 生成加密安全的随机字符串

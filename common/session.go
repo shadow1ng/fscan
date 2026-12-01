@@ -27,9 +27,35 @@ type ScanSession struct {
 	PauseGate  func(ctx context.Context) error
 
 	// 每会话 dialer（按 timeout 懒初始化，取决于代理配置）
-	dialerMu   sync.Mutex
-	dialers    map[time.Duration]proxy.Dialer
-	dialerErrs map[time.Duration]error
+	dialerMu      sync.Mutex
+	dialers       map[time.Duration]proxy.Dialer
+	dialerErrs    map[time.Duration]error
+	proxyProbed   bool
+	proxyReliable bool
+
+	// 每会话 HTTP 客户端集合（由 webscan/lib.InitSessionHTTP 绑定，避免包循环依赖）
+	httpClientsMu sync.RWMutex
+	httpClients   interface{}
+}
+
+// SetHTTPClients 绑定会话级 HTTP 客户端集合
+func (s *ScanSession) SetHTTPClients(clients interface{}) {
+	if s == nil {
+		return
+	}
+	s.httpClientsMu.Lock()
+	s.httpClients = clients
+	s.httpClientsMu.Unlock()
+}
+
+// HTTPClients 获取会话级 HTTP 客户端集合
+func (s *ScanSession) HTTPClients() interface{} {
+	if s == nil {
+		return nil
+	}
+	s.httpClientsMu.RLock()
+	defer s.httpClientsMu.RUnlock()
+	return s.httpClients
 }
 
 // NewScanSession 从已构建的 Config、State 和 FlagVars 创建会话
@@ -128,12 +154,18 @@ func (s *ScanSession) DialUDP(ctx context.Context, address string, timeout time.
 		return nil, fmt.Errorf("%s", i18n.Tr("network_rate_limited", err.Error()))
 	}
 
-	conn, err := net.DialTimeout("udp", address, timeout)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	d := &net.Dialer{Timeout: timeout}
+	conn, err := d.DialContext(ctx, "udp", address)
 	if err != nil {
 		s.State.IncrementUDPPacketCount()
 		return nil, err
 	}
-	_ = conn.SetDeadline(time.Now().Add(timeout))
+	if timeout > 0 {
+		_ = conn.SetDeadline(time.Now().Add(timeout))
+	}
 	s.State.IncrementUDPPacketCount()
 	return conn, nil
 }
@@ -172,7 +204,21 @@ func (s *ScanSession) ProxyReliable() bool {
 	if !s.ProxyEnabled() || !s.IsSOCKS5Proxy() {
 		return true
 	}
-	return proxy.IsProxyReliable()
+	s.dialerMu.Lock()
+	probed := s.proxyProbed
+	reliable := s.proxyReliable
+	s.dialerMu.Unlock()
+	if probed {
+		return reliable
+	}
+	// 触发一次会话级代理探测
+	_, _ = s.getDialer(0)
+	s.dialerMu.Lock()
+	defer s.dialerMu.Unlock()
+	if s.proxyProbed {
+		return s.proxyReliable
+	}
+	return true
 }
 
 func (s *ScanSession) getDialer(timeout time.Duration) (proxy.Dialer, error) {
@@ -192,7 +238,12 @@ func (s *ScanSession) getDialer(timeout time.Duration) (proxy.Dialer, error) {
 	}
 
 	cfg := s.createProxyConfig(timeout)
-	manager := proxy.NewProxyManager(cfg)
+	shouldProbe := !s.proxyProbed && cfg.Type == proxy.ProxyTypeSOCKS5
+	manager, reliable := proxy.NewIsolatedProxyManager(cfg, shouldProbe)
+	if shouldProbe {
+		s.proxyProbed = true
+		s.proxyReliable = reliable
+	}
 	dialer, err := manager.GetDialer()
 	s.dialers[timeout] = dialer
 	s.dialerErrs[timeout] = err

@@ -738,8 +738,12 @@ func runTcpProbeForHosts(ctx context.Context, hosts []string, session *common.Sc
 	limiter := make(chan struct{}, concurrency)
 
 	for _, host := range hosts {
+		select {
+		case <-ctx.Done():
+			goto done
+		case limiter <- struct{}{}:
+		}
 		wg.Add(1)
-		limiter <- struct{}{}
 
 		go func(h string) {
 			defer func() {
@@ -769,6 +773,7 @@ func runTcpProbeForHosts(ctx context.Context, hosts []string, session *common.Sc
 		}(host)
 	}
 
+done:
 	wg.Wait()
 	return aliveHosts
 }
