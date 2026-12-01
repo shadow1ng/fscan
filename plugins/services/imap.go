@@ -5,6 +5,7 @@ package services
 import (
 	"bufio"
 	"context"
+	"net"
 	"strings"
 	"time"
 
@@ -28,7 +29,7 @@ func (p *IMAPPlugin) Scan(ctx context.Context, info *common.HostInfo, session *c
 	}
 
 	addr := info.Target()
-	conn, err := session.DialTCP(ctx, "tcp", addr, timeout)
+	conn, err := dialIMAP(ctx, session, addr, info.Port, timeout)
 	if err != nil {
 		return &ScanResult{Success: false, Service: "imap"}
 	}
@@ -73,9 +74,16 @@ func (p *IMAPPlugin) Scan(ctx context.Context, info *common.HostInfo, session *c
 	return serviceResult
 }
 
+func dialIMAP(ctx context.Context, session *common.ScanSession, addr string, port int, timeout time.Duration) (net.Conn, error) {
+	if port == 993 {
+		return dialServiceTLS(ctx, session, addr, timeout)
+	}
+	return dialServiceTCP(ctx, session, addr, timeout)
+}
+
 func (p *IMAPPlugin) tryLogin(ctx context.Context, info *common.HostInfo, cred plugins.Credential, timeout time.Duration, session *common.ScanSession) *ScanResult {
 	addr := info.Target()
-	conn, err := session.DialTCP(ctx, "tcp", addr, timeout)
+	conn, err := dialIMAP(ctx, session, addr, info.Port, timeout)
 	if err != nil {
 		return nil
 	}

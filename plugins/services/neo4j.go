@@ -47,8 +47,10 @@ func (p *Neo4jPlugin) Scan(ctx context.Context, info *common.HostInfo, session *
 		}
 	}
 
-	// 使用公共框架进行并发凭据测试
-	authFn := p.createAuthFunc(info, session)
+	// 使用公共框架进行并发凭据测试（复用同一个 HTTP 连接池）
+	client, closeClient := newServiceHTTPClient(session, config.ModuleTimeout())
+	defer closeClient()
+	authFn := p.createAuthFunc(info, session, client)
 	testConfig := DefaultConcurrentTestConfigWithTarget(config, info)
 
 	result := TestCredentialsConcurrently(ctx, credentials, authFn, "neo4j", testConfig)
@@ -61,18 +63,15 @@ func (p *Neo4jPlugin) Scan(ctx context.Context, info *common.HostInfo, session *
 }
 
 // createAuthFunc 创建Neo4j认证函数
-func (p *Neo4jPlugin) createAuthFunc(info *common.HostInfo, session *common.ScanSession) AuthFunc {
+func (p *Neo4jPlugin) createAuthFunc(info *common.HostInfo, session *common.ScanSession, client *http.Client) AuthFunc {
 	return func(ctx context.Context, cred Credential) *AuthResult {
-		return p.doNeo4jAuth(ctx, info, cred, session)
+		return p.doNeo4jAuth(ctx, info, cred, session, client)
 	}
 }
 
 // doNeo4jAuth 执行Neo4j认证
-func (p *Neo4jPlugin) doNeo4jAuth(ctx context.Context, info *common.HostInfo, cred Credential, session *common.ScanSession) *AuthResult {
-	config := session.Config
+func (p *Neo4jPlugin) doNeo4jAuth(ctx context.Context, info *common.HostInfo, cred Credential, session *common.ScanSession, client *http.Client) *AuthResult {
 	baseURL := "http://" + info.Target()
-
-	client := &http.Client{Timeout: config.ModuleTimeout()}
 
 	req, err := http.NewRequestWithContext(ctx, "GET", baseURL+"/user/neo4j", nil)
 	if err != nil {

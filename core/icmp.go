@@ -61,14 +61,18 @@ func CheckLive(ctx context.Context, hostslist []string, Ping bool, session *comm
 	// 根据Ping参数选择检测方式
 	if Ping {
 		// 使用ping方式探测
-		RunPing(hostslist, chanHosts, &livewg)
+		runPingContext(ctx, hostslist, chanHosts, &livewg)
 	} else {
-		probeWithICMP(hostslist, chanHosts, &aliveHosts, &aliveHostsMu, config, state, &livewg)
+		probeWithICMP(ctx, hostslist, chanHosts, &aliveHosts, &aliveHostsMu, config, state, &livewg)
 	}
 
 	// 等待所有检测完成
 	livewg.Wait()
 	close(chanHosts)
+
+	if ctx.Err() != nil {
+		return aliveHosts
+	}
 
 	// TCP 补充探测：当 ICMP/Ping 响应率过低时自动启用
 	// 这对防火墙过滤 ICMP 的环境特别有用
@@ -165,36 +169,40 @@ func handleAliveHosts(chanHosts chan string, hostslist []string, isPing bool, al
 }
 
 // probeWithICMP 使用ICMP方式探测
-func probeWithICMP(hostslist []string, chanHosts chan string, aliveHosts *[]string, aliveHostsMu *sync.Mutex, config *common.Config, state *common.State, livewg *sync.WaitGroup) {
+func probeWithICMP(ctx context.Context, hostslist []string, chanHosts chan string, aliveHosts *[]string, aliveHostsMu *sync.Mutex, config *common.Config, state *common.State, livewg *sync.WaitGroup) {
 	// 代理模式下自动禁用ICMP，直接降级为Ping
 	// ICMP在代理环境无法正常工作
 	if shouldDisableICMP() {
 		if !config.Output.Silent {
 			common.LogInfo(i18n.GetText("proxy_mode_disable_icmp"))
 		}
-		RunPing(hostslist, chanHosts, livewg)
+		runPingContext(ctx, hostslist, chanHosts, livewg)
 		return
 	}
 
 	// 尝试监听本地ICMP
 	conn, err := icmp.ListenPacket("ip4:icmp", "0.0.0.0")
 	if err == nil {
-		RunIcmp1(hostslist, conn, chanHosts, aliveHosts, aliveHostsMu, config, state, livewg)
+		runIcmp1Context(ctx, hostslist, conn, chanHosts, aliveHosts, aliveHostsMu, config, state, livewg)
 		return
 	}
 
 	// 尝试无监听ICMP探测
-	conn2, err := net.DialTimeout("ip4:icmp", "127.0.0.1", 3*time.Second)
+	conn2, err := (&net.Dialer{Timeout: 3 * time.Second}).DialContext(ctx, "ip4:icmp", "127.0.0.1")
 	if err == nil {
 		defer func() { _ = conn2.Close() }()
-		RunIcmp2(hostslist, chanHosts, config, state, livewg)
+		runIcmp2Context(ctx, hostslist, chanHosts, config, state, livewg)
+		return
+	}
+
+	if ctx.Err() != nil {
 		return
 	}
 
 	common.LogInfo(i18n.GetText("switching_to_ping"))
 
 	// 降级使用ping探测
-	RunPing(hostslist, chanHosts, livewg)
+	runPingContext(ctx, hostslist, chanHosts, livewg)
 }
 
 // shouldDisableICMP 检查是否应该禁用ICMP
@@ -258,6 +266,10 @@ const (
 //   - 只有"连续 500ms 无新响应"才提前结束
 //   - 保留原有最大等待时间作为兜底
 func waitAdaptive(hostslist []string, aliveHosts *[]string, aliveHostsMu *sync.Mutex) {
+	waitAdaptiveContext(context.Background(), hostslist, aliveHosts, aliveHostsMu)
+}
+
+func waitAdaptiveContext(ctx context.Context, hostslist []string, aliveHosts *[]string, aliveHostsMu *sync.Mutex) {
 	totalHosts := len(hostslist)
 
 	// 根据主机数量设置最大超时时间（保持原有逻辑作为兜底）
@@ -270,8 +282,15 @@ func waitAdaptive(hostslist []string, aliveHosts *[]string, aliveHostsMu *sync.M
 	lastAliveCount := 0
 	lastChangeTime := start
 
+	ticker := time.NewTicker(icmpCheckInterval)
+	defer ticker.Stop()
+
 	for {
-		time.Sleep(icmpCheckInterval) // 避免 CPU 空转
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
 
 		// 读取当前存活数
 		aliveHostsMu.Lock()
@@ -316,6 +335,10 @@ func waitAdaptive(hostslist []string, aliveHosts *[]string, aliveHostsMu *sync.M
 
 // RunIcmp1 使用ICMP批量探测主机存活(监听模式)
 func RunIcmp1(hostslist []string, conn *icmp.PacketConn, chanHosts chan string, aliveHosts *[]string, aliveHostsMu *sync.Mutex, config *common.Config, state *common.State, livewg *sync.WaitGroup) {
+	runIcmp1Context(context.Background(), hostslist, conn, chanHosts, aliveHosts, aliveHostsMu, config, state, livewg)
+}
+
+func runIcmp1Context(ctx context.Context, hostslist []string, conn *icmp.PacketConn, chanHosts chan string, aliveHosts *[]string, aliveHostsMu *sync.Mutex, config *common.Config, state *common.State, livewg *sync.WaitGroup) {
 	// 使用atomic.Bool保证并发安全
 	var endflag atomic.Bool
 	var listenerWg sync.WaitGroup
@@ -388,14 +411,22 @@ func RunIcmp1(hostslist []string, conn *icmp.PacketConn, chanHosts chan string, 
 
 	limiter := state.GetICMPLimiter(config.Network.ICMPRate)
 	for i := range packets {
+		if ctx.Err() != nil {
+			break
+		}
 		limiter.Wait(1)
+		if ctx.Err() != nil {
+			break
+		}
 		_, _ = conn.WriteTo(packets[i].data, packets[i].dst)
 	}
 
 	// 自适应等待响应
 	// 算法：监控响应增量，连续一段时间无新响应则提前结束
 	// 保守原则：保留最大等待时间兜底，确保不漏掉慢响应主机
-	waitAdaptive(hostslist, aliveHosts, aliveHostsMu)
+	if ctx.Err() == nil {
+		waitAdaptiveContext(ctx, hostslist, aliveHosts, aliveHostsMu)
+	}
 
 	endflag.Store(true)
 	_ = conn.Close()
@@ -404,6 +435,10 @@ func RunIcmp1(hostslist []string, conn *icmp.PacketConn, chanHosts chan string, 
 
 // RunIcmp2 使用ICMP并发探测主机存活(无监听模式)
 func RunIcmp2(hostslist []string, chanHosts chan string, config *common.Config, state *common.State, livewg *sync.WaitGroup) {
+	runIcmp2Context(context.Background(), hostslist, chanHosts, config, state, livewg)
+}
+
+func runIcmp2Context(ctx context.Context, hostslist []string, chanHosts chan string, config *common.Config, state *common.State, livewg *sync.WaitGroup) {
 	// 控制并发数
 	num := 1000
 	if len(hostslist) < num {
@@ -415,9 +450,14 @@ func RunIcmp2(hostslist []string, chanHosts chan string, config *common.Config, 
 	rateLimiter := state.GetICMPLimiter(config.Network.ICMPRate) // 获取速率限制器
 
 	// 并发探测
+icmp2Loop:
 	for _, host := range hostslist {
+		select {
+		case <-ctx.Done():
+			break icmp2Loop
+		case limiter <- struct{}{}:
+		}
 		wg.Add(1)
-		limiter <- struct{}{}
 
 		go func(host string) {
 			defer func() {
@@ -425,8 +465,11 @@ func RunIcmp2(hostslist []string, chanHosts chan string, config *common.Config, 
 				wg.Done()
 			}()
 
+			if ctx.Err() != nil {
+				return
+			}
 			rateLimiter.Wait(1) // 等待令牌，控制发包速率
-			if icmpalive(host) {
+			if icmpaliveContext(ctx, host) {
 				livewg.Add(1)
 				select {
 				case chanHosts <- host:
@@ -444,11 +487,11 @@ func RunIcmp2(hostslist []string, chanHosts chan string, config *common.Config, 
 }
 
 // icmpalive 检测主机ICMP是否存活
-func icmpalive(host string) bool {
+func icmpaliveContext(ctx context.Context, host string) bool {
 	startTime := time.Now()
 
 	// 建立ICMP连接
-	conn, err := net.DialTimeout("ip4:icmp", host, 6*time.Second)
+	conn, err := (&net.Dialer{Timeout: 6 * time.Second}).DialContext(ctx, "ip4:icmp", host)
 	if err != nil {
 		return false
 	}
@@ -476,6 +519,10 @@ func icmpalive(host string) bool {
 
 // RunPing 使用系统Ping命令并发探测主机存活
 func RunPing(hostslist []string, chanHosts chan string, livewg *sync.WaitGroup) {
+	runPingContext(context.Background(), hostslist, chanHosts, livewg)
+}
+
+func runPingContext(ctx context.Context, hostslist []string, chanHosts chan string, livewg *sync.WaitGroup) {
 	var wg sync.WaitGroup
 	// 并发数根据主机数动态调整，上限 200
 	concurrency := len(hostslist)
@@ -485,9 +532,14 @@ func RunPing(hostslist []string, chanHosts chan string, livewg *sync.WaitGroup) 
 	limiter := make(chan struct{}, concurrency)
 
 	// 并发探测
+pingLoop:
 	for _, host := range hostslist {
+		select {
+		case <-ctx.Done():
+			break pingLoop
+		case limiter <- struct{}{}:
+		}
 		wg.Add(1)
-		limiter <- struct{}{}
 
 		go func(host string) {
 			defer func() {
@@ -495,7 +547,7 @@ func RunPing(hostslist []string, chanHosts chan string, livewg *sync.WaitGroup) 
 				wg.Done()
 			}()
 
-			if ExecCommandPing(host) {
+			if execCommandPingContext(ctx, host) {
 				livewg.Add(1)
 				select {
 				case chanHosts <- host:
@@ -524,6 +576,10 @@ func containsPingError(output string) bool {
 
 // ExecCommandPing 执行系统Ping命令检测主机存活
 func ExecCommandPing(ip string) bool {
+	return execCommandPingContext(context.Background(), ip)
+}
+
+func execCommandPingContext(ctx context.Context, ip string) bool {
 	// 过滤黑名单字符（命令注入防护）
 	for _, char := range pingForbiddenChars {
 		if strings.Contains(ip, char) {
@@ -535,11 +591,11 @@ func ExecCommandPing(ip string) bool {
 	// 根据操作系统选择不同的ping命令
 	switch runtime.GOOS {
 	case "windows":
-		command = exec.Command("cmd", "/c", "ping -n 1 -w 1 "+ip+" && echo true || echo false")
+		command = exec.CommandContext(ctx, "cmd", "/c", "ping -n 1 -w 1 "+ip+" && echo true || echo false")
 	case "darwin":
-		command = exec.Command("/bin/bash", "-c", "ping -c 1 -W 1 "+ip+" && echo true || echo false")
+		command = exec.CommandContext(ctx, "/bin/bash", "-c", "ping -c 1 -W 1 "+ip+" && echo true || echo false")
 	default: // linux
-		command = exec.Command("/bin/bash", "-c", "ping -c 1 -w 1 "+ip+" && echo true || echo false")
+		command = exec.CommandContext(ctx, "/bin/bash", "-c", "ping -c 1 -w 1 "+ip+" && echo true || echo false")
 	}
 
 	// 捕获命令输出

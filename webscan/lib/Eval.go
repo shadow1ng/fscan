@@ -139,6 +139,9 @@ func MakeVarDecl(key, value string) *exprpb.Decl {
 	}
 }
 
+// baseProgCache 跨目标、跨会话共享基础 CEL 环境下的已编译 Program，避免重复编译 AST。
+var baseProgCache sync.Map // map[string]cel.Program
+
 // CelProgCache 缓存编译后的 CEL Program，避免同一 POC 内重复编译
 // 在 executePoc 中创建，同一个 POC 的所有规则/参数组合共享
 type CelProgCache map[string]cel.Program
@@ -155,8 +158,15 @@ func EvaluateCached(env *cel.Env, expression string, params map[string]interface
 	}
 
 	var program cel.Program
+	useGlobalBaseCache := env == baseEnv && baseEnv != nil
 
-	if cache != nil {
+	if useGlobalBaseCache {
+		if cached, ok := baseProgCache.Load(expression); ok {
+			if prog, ok := cached.(cel.Program); ok {
+				program = prog
+			}
+		}
+	} else if cache != nil {
 		if cached, ok := cache[expression]; ok {
 			program = cached
 		}
@@ -174,7 +184,9 @@ func EvaluateCached(env *cel.Env, expression string, params map[string]interface
 			return nil, fmt.Errorf("%s: %w", i18n.GetText("webscan_program_create_failed"), err)
 		}
 
-		if cache != nil {
+		if useGlobalBaseCache {
+			baseProgCache.Store(expression, program)
+		} else if cache != nil {
 			cache[expression] = program
 		}
 	}

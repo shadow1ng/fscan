@@ -51,8 +51,10 @@ func (p *RabbitMQPlugin) Scan(ctx context.Context, info *common.HostInfo, sessio
 		}
 	}
 
-	// 使用公共框架进行并发凭据测试
-	authFn := p.createAuthFunc(info, session)
+	// 使用公共框架进行并发凭据测试（复用同一个 HTTP 连接池）
+	client, closeClient := newServiceHTTPClient(session, config.ModuleTimeout())
+	defer closeClient()
+	authFn := p.createAuthFunc(info, session, client)
 	testConfig := DefaultConcurrentTestConfigWithTarget(config, info)
 
 	result := TestCredentialsConcurrently(ctx, credentials, authFn, "rabbitmq", testConfig)
@@ -65,15 +67,14 @@ func (p *RabbitMQPlugin) Scan(ctx context.Context, info *common.HostInfo, sessio
 }
 
 // createAuthFunc 创建RabbitMQ认证函数
-func (p *RabbitMQPlugin) createAuthFunc(info *common.HostInfo, session *common.ScanSession) AuthFunc {
+func (p *RabbitMQPlugin) createAuthFunc(info *common.HostInfo, session *common.ScanSession, client *http.Client) AuthFunc {
 	return func(ctx context.Context, cred Credential) *AuthResult {
-		return p.doRabbitMQAuth(ctx, info, cred, session)
+		return p.doRabbitMQAuth(ctx, info, cred, session, client)
 	}
 }
 
 // doRabbitMQAuth 执行RabbitMQ认证
-func (p *RabbitMQPlugin) doRabbitMQAuth(ctx context.Context, info *common.HostInfo, cred Credential, session *common.ScanSession) *AuthResult {
-	config := session.Config
+func (p *RabbitMQPlugin) doRabbitMQAuth(ctx context.Context, info *common.HostInfo, cred Credential, session *common.ScanSession, client *http.Client) *AuthResult {
 	// 对于AMQP端口，使用HTTP管理接口
 	port := info.Port
 	if port == 5672 || port == 5671 {
@@ -84,7 +85,6 @@ func (p *RabbitMQPlugin) doRabbitMQAuth(ctx context.Context, info *common.HostIn
 	}
 
 	baseURL := "http://" + net.JoinHostPort(info.Host, strconv.Itoa(port))
-	client := &http.Client{Timeout: config.ModuleTimeout()}
 
 	req, err := http.NewRequestWithContext(ctx, "GET", baseURL+"/api/overview", nil)
 	if err != nil {

@@ -789,7 +789,7 @@ func makeSMB1EchoPacket(treeID, userID uint16) []byte {
 }
 
 func smb1FreeHole(address string, start bool) (net.Conn, error) {
-	conn, err := net.Dial("tcp", address)
+	conn, err := net.DialTimeout("tcp", address, 10*time.Second)
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect host: %s", err)
 	}
@@ -917,7 +917,7 @@ func smb2Grooms(address string, grooms int) ([]net.Conn, error) {
 		}
 	}()
 	for i := 0; i < grooms; i++ {
-		conn, err := net.Dial("tcp", address)
+		conn, err := net.DialTimeout("tcp", address, 10*time.Second)
 		if err != nil {
 			return nil, fmt.Errorf("failed to connect target: %s", err)
 		}

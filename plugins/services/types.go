@@ -2,7 +2,9 @@ package services
 
 import (
 	"context"
+	"crypto/tls"
 	"net"
+	"net/http"
 	"time"
 
 	"github.com/shadow1ng/fscan/common"
@@ -43,6 +45,37 @@ func dialServiceTCP(ctx context.Context, session *common.ScanSession, addr strin
 		return session.DialTCP(ctx, "tcp", addr, timeout)
 	}
 	return (&net.Dialer{Timeout: timeout}).DialContext(ctx, "tcp", addr)
+}
+
+// dialServiceTLS 通过 ScanSession 建立 TCP 连接后执行 TLS 握手（支持代理、限速与 ctx 取消）。
+func dialServiceTLS(ctx context.Context, session *common.ScanSession, addr string, timeout time.Duration) (net.Conn, error) {
+	rawConn, err := dialServiceTCP(ctx, session, addr, timeout)
+	if err != nil {
+		return nil, err
+	}
+	if timeout > 0 {
+		_ = rawConn.SetDeadline(time.Now().Add(timeout))
+	}
+	tlsConn := tls.Client(rawConn, &tls.Config{
+		InsecureSkipVerify: true,
+		MinVersion:         tls.VersionTLS10,
+	})
+	if err := tlsConn.HandshakeContext(ctx); err != nil {
+		_ = rawConn.Close()
+		return nil, err
+	}
+	return tlsConn, nil
+}
+
+// newServiceHTTPClient 创建复用连接池且走 session.DialTCP 的服务 HTTP 客户端。
+func newServiceHTTPClient(session *common.ScanSession, timeout time.Duration) (*http.Client, func()) {
+	tr := &http.Transport{
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+		DialContext: func(dialCtx context.Context, network, addr string) (net.Conn, error) {
+			return dialServiceTCP(dialCtx, session, addr, timeout)
+		},
+	}
+	return &http.Client{Timeout: timeout, Transport: tr}, tr.CloseIdleConnections
 }
 
 // udpProbe 执行带超时保护的 UDP 探测（防止 Write/Read 在某些内核下永久阻塞）

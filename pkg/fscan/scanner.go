@@ -292,14 +292,43 @@ func (s *Scanner) injectTaskID(result *Result) {
 	result.Details["task_id"] = s.config.TaskID
 }
 
+var (
+	sdkLangMu    sync.Mutex
+	sdkLangRefs  int
+	sdkLangSaved string
+)
+
+func pushSDKLanguage(lang string) func() {
+	sdkLangMu.Lock()
+	if sdkLangRefs == 0 {
+		sdkLangSaved = i18n.GetLanguage()
+	}
+	sdkLangRefs++
+	i18n.SetLanguage(lang)
+	sdkLangMu.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			sdkLangMu.Lock()
+			if sdkLangRefs > 0 {
+				sdkLangRefs--
+				if sdkLangRefs == 0 {
+					i18n.SetLanguage(sdkLangSaved)
+				}
+			}
+			sdkLangMu.Unlock()
+		})
+	}
+}
+
 func (s *Scanner) scanOne(ctx context.Context, target Target, sink common.ResultSink, opts scanOpts) (core.ScanReport, error) {
 	fv := buildFlagVars(s.config, target)
 	info := common.HostInfo{Host: strings.TrimSpace(target.Host), URL: strings.TrimSpace(target.URL)}
 
 	if strings.TrimSpace(s.config.Language) != "" {
-		previousLanguage := i18n.GetLanguage()
-		i18n.SetLanguage(fv.Language)
-		defer i18n.SetLanguage(previousLanguage)
+		restoreLanguage := pushSDKLanguage(fv.Language)
+		defer restoreLanguage()
 	}
 
 	cfg, state, err := common.BuildConfig(fv, &info)
