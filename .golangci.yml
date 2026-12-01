@@ -12,12 +12,17 @@ linters:
     - staticcheck
     - unused
     - ineffassign
-    - gocyclo
     - gocognit
   settings:
     govet:
       disable:
         - printf
+    staticcheck:
+      checks:
+        - "all"
+        - "-ST*"
+        - "-S*"
+        - "-QF*"
     errcheck:
       check-type-assertions: true
       exclude-functions:
@@ -26,8 +31,6 @@ linters:
         - os.Remove
         - (github.com/hirochachacha/go-smb2.Session).Logoff
         - (github.com/hirochachacha/go-smb2.Share).Umount
-    gocyclo:
-      min-complexity: 35
     gocognit:
       min-complexity: 80
   exclusions:

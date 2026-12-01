@@ -538,30 +538,6 @@ func DoRequest(req *http.Request, redirect bool, session *common.ScanSession) (*
 	return resp, err
 }
 
-func requestClient(redirect bool) *http.Client {
-	if redirect {
-		if Client != nil {
-			return Client
-		}
-		return http.DefaultClient
-	}
-	if ClientNoRedirect != nil {
-		return ClientNoRedirect
-	}
-	return &http.Client{
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
-}
-
-func gmRequestClient(redirect bool) *http.Client {
-	if redirect {
-		return ClientGM
-	}
-	return ClientNoRedirectGM
-}
-
 // ParseURL 解析 TargetURL 并转换为自定义 TargetURL 类型
 func ParseURL(u *url.URL) *UrlType {
 	return &UrlType{

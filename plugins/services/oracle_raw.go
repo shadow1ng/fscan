@@ -97,10 +97,6 @@ type oracleSummary struct {
 	errorMessage []byte
 }
 
-func oracleRawAuth(ctx context.Context, host string, port int, serviceName, username, password string, timeout time.Duration) error {
-	return oracleRawAuthWithSession(ctx, nil, host, port, serviceName, username, password, timeout)
-}
-
 func oracleRawAuthWithSession(ctx context.Context, session *common.ScanSession, host string, port int, serviceName, username, password string, timeout time.Duration) error {
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
 	conn, err := dialServiceTCP(ctx, session, addr, timeout)

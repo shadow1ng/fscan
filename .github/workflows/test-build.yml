@@ -35,6 +35,10 @@ on:
       - '**/*.jpeg'
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -45,7 +49,7 @@ jobs:
   lint:
     name: 代码检查
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
 
     steps:
       - name: 检出代码
@@ -58,54 +62,15 @@ jobs:
           cache: true
 
       - name: 运行 golangci-lint
-        run: |
-          # 安装 golangci-lint v2 (需 Go 1.22+，仅用于静态分析，不影响二进制兼容性)
-          go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.12.1
-
-          # 运行检查
-          golangci-lint run --timeout=5m > lint_output.txt 2>&1 || true
-          cat lint_output.txt
-
-          # 过滤非关键问题（复杂度建议和 staticcheck 风格建议不阻塞 CI）
-          CRITICAL=$(grep -E "\.go:[0-9]+:[0-9]+:" lint_output.txt \
-            | grep -vE "gocognit|gocyclo|QF[0-9]+| S[0-9]+|ST[0-9]+" || true)
-          if [ -n "$CRITICAL" ]; then
-            echo "❌ Linting failed with critical issues:"
-            echo "$CRITICAL" | head -20
-            exit 1
-          fi
-          echo "✅ Lint 检查通过"
-
-      - name: 检查代码复杂度（质量门禁）
-        run: |
-          echo "### 🚦 复杂度质量门禁" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-
-          # 检查认知复杂度>80的函数
-          COMPLEX_FUNCS=$(golangci-lint run --disable-all --enable=gocognit --out-format=line-number 2>&1 | grep "cognitive complexity" | grep -v "typechecking" || true)
-
-          if [ -n "$COMPLEX_FUNCS" ]; then
-            HIGH_COMPLEX=$(echo "$COMPLEX_FUNCS" | awk '{print $NF}' | sed 's/[()]//g' | awk -F'>' '{if ($1 > 80) print}' | wc -l)
-
-            if [ "$HIGH_COMPLEX" -gt 0 ]; then
-              echo "❌ **发现 $HIGH_COMPLEX 个复杂度>80的函数**" >> $GITHUB_STEP_SUMMARY
-              echo "" >> $GITHUB_STEP_SUMMARY
-              echo '```' >> $GITHUB_STEP_SUMMARY
-              echo "$COMPLEX_FUNCS" | awk '{print $NF}' | sed 's/[()]//g' | awk -F'>' '{if ($1 > 80) print "复杂度:", $1, "- 必须重构"}' >> $GITHUB_STEP_SUMMARY
-              echo '```' >> $GITHUB_STEP_SUMMARY
-              echo "" >> $GITHUB_STEP_SUMMARY
-              echo "⚠️ 请重构复杂度>80的函数后再提交" >> $GITHUB_STEP_SUMMARY
-              exit 1
-            fi
-          fi
-
-          echo "✅ 代码复杂度检查通过（所有函数≤80）" >> $GITHUB_STEP_SUMMARY
+        uses: golangci/golangci-lint-action@v7
+        with:
+          version: v2.12.1
+          args: --timeout=4m
 
   test:
-    name: 单元测试和构建
+    name: 单元测试
     runs-on: ubuntu-latest
-    timeout-minutes: 10
-    needs: lint
+    timeout-minutes: 8
 
     steps:
       - name: 检出代码
@@ -117,19 +82,14 @@ jobs:
           go-version: '1.25'
           cache: true
 
-      - name: 下载依赖
-        run: |
-          go mod download
-          go mod verify
-
       - name: 运行测试
         run: |
-          # 排除第三方grdp库测试（存在环境依赖问题）
+          # 排除第三方 grdp 库测试（存在环境依赖问题）
           PKGS=$(go list ./... | grep -v '/libs/grdp/')
           go test -vet=off -race -coverprofile=coverage.out -covermode=atomic $PKGS
 
       - name: Web 接口回归测试
-        run: go test -vet=off -race -tags web ./web/api
+        run: go test -vet=off -race -tags web ./web/...
 
       - name: 上传覆盖率
         uses: actions/upload-artifact@v4
@@ -138,44 +98,21 @@ jobs:
           path: coverage.out
           retention-days: 7
 
-      - name: 显示覆盖率
+      - name: 覆盖率摘要
         run: |
-          echo "### 测试覆盖率报告" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          go tool cover -func=coverage.out >> $GITHUB_STEP_SUMMARY
-
-      - name: 检查覆盖率（质量门禁）
-        run: |
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "### 🚦 覆盖率质量门禁" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-
-          # 提取总体覆盖率（awk 整数比较，不需要 bc）
           TOTAL_COVERAGE=$(go tool cover -func=coverage.out | grep total | awk '{print int($3)}')
-
-          echo "总体覆盖率: ${TOTAL_COVERAGE}%" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-
-          # 警告阈值：总体<40%
-          if [ "$TOTAL_COVERAGE" -lt 40 ]; then
-            echo "⚠️ **警告**: 总体覆盖率 ${TOTAL_COVERAGE}% < 40%，建议补充测试" >> $GITHUB_STEP_SUMMARY
-          fi
-
-          # 检查是否有新增的未测试文件（0%覆盖率）
           ZERO_COVERAGE_FILES=$(go tool cover -func=coverage.out | awk '$3 == "0.0%" && $1 !~ /_test\.go/' | wc -l)
-          if [ "$ZERO_COVERAGE_FILES" -gt 0 ]; then
-            echo "⚠️ **警告**: 发现 $ZERO_COVERAGE_FILES 个文件覆盖率为0%" >> $GITHUB_STEP_SUMMARY
-            echo "" >> $GITHUB_STEP_SUMMARY
-            echo "请为新代码补充单元测试" >> $GITHUB_STEP_SUMMARY
-          else
-            echo "✅ 覆盖率检查通过" >> $GITHUB_STEP_SUMMARY
-          fi
+          {
+            echo "### 🚦 测试覆盖率摘要"
+            echo ""
+            echo "- 总体覆盖率: **${TOTAL_COVERAGE}%**"
+            echo "- 0% 覆盖函数/条目数: **${ZERO_COVERAGE_FILES}**"
+          } >> "$GITHUB_STEP_SUMMARY"
 
   build:
     name: 构建验证
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    needs: test
 
     steps:
       - name: 检出代码
@@ -187,9 +124,7 @@ jobs:
           go-version: '1.25'
           cache: true
 
-      - name: 构建验证
+      - name: 构建验证（CLI & Web）
         run: |
-          # 只验证能否编译通过，不需要多平台构建
-          echo "🔨 验证 Linux/amd64 构建..."
           CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /dev/null .
-          echo "✅ 构建成功"
+          go build -tags web -o /dev/null .
