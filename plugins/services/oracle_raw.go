@@ -41,6 +41,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/shadow1ng/fscan/common"
 )
 
 const (
@@ -95,10 +97,9 @@ type oracleSummary struct {
 	errorMessage []byte
 }
 
-func oracleRawAuth(ctx context.Context, host string, port int, serviceName, username, password string, timeout time.Duration) error {
+func oracleRawAuthWithSession(ctx context.Context, session *common.ScanSession, host string, port int, serviceName, username, password string, timeout time.Duration) error {
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
-	dialer := net.Dialer{Timeout: timeout}
-	conn, err := dialer.DialContext(ctx, "tcp", addr)
+	conn, err := dialServiceTCP(ctx, session, addr, timeout)
 	if err != nil {
 		return err
 	}

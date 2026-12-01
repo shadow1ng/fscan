@@ -132,7 +132,7 @@ func (p *TelnetPlugin) doTelnetAuth(ctx context.Context, info *common.HostInfo, 
 
 		_ = conn.SetDeadline(time.Now().Add(session.Config.ModuleTimeout()))
 
-		if p.performTelnetAuth(conn, cred.Username, cred.Password) {
+		if p.performTelnetAuth(ctx, conn, cred.Username, cred.Password) {
 			resultChan <- &AuthResult{
 				Success:   true,
 				Conn:      &telnetConnWrapper{conn},
@@ -233,7 +233,9 @@ func (p *TelnetPlugin) testUnauthAccess(ctx context.Context, info *common.HostIn
 			_ = conn.SetReadDeadline(time.Now().Add(telnetBannerTimeout))
 			n, err := conn.Read(buffer)
 			if err != nil {
-				time.Sleep(telnetRetryDelay)
+				if !sleepCtx(ctx, telnetRetryDelay) {
+					return
+				}
 				continue
 			}
 
@@ -259,7 +261,9 @@ func (p *TelnetPlugin) testUnauthAccess(ctx context.Context, info *common.HostIn
 				break
 			}
 
-			time.Sleep(telnetRetryDelay)
+			if !sleepCtx(ctx, telnetRetryDelay) {
+				return
+			}
 		}
 
 		resultChan <- nil
@@ -273,8 +277,19 @@ func (p *TelnetPlugin) testUnauthAccess(ctx context.Context, info *common.HostIn
 	}
 }
 
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
 // performTelnetAuth 执行Telnet认证
-func (p *TelnetPlugin) performTelnetAuth(conn net.Conn, username, password string) bool {
+func (p *TelnetPlugin) performTelnetAuth(ctx context.Context, conn net.Conn, username, password string) bool {
 	buffer := make([]byte, 1024)
 
 	loginPromptReceived := false
@@ -287,7 +302,9 @@ func (p *TelnetPlugin) performTelnetAuth(conn net.Conn, username, password strin
 		_ = conn.SetReadDeadline(time.Now().Add(telnetReadTimeout))
 		n, err := conn.Read(buffer)
 		if err != nil {
-			time.Sleep(telnetReadDelay)
+			if !sleepCtx(ctx, telnetReadDelay) {
+				return false
+			}
 			continue
 		}
 
@@ -303,7 +320,9 @@ func (p *TelnetPlugin) performTelnetAuth(conn net.Conn, username, password strin
 			break
 		}
 
-		time.Sleep(telnetReadDelay)
+		if !sleepCtx(ctx, telnetReadDelay) {
+			return false
+		}
 	}
 
 	if !loginPromptReceived {
@@ -315,7 +334,9 @@ func (p *TelnetPlugin) performTelnetAuth(conn net.Conn, username, password strin
 		return false
 	}
 
-	time.Sleep(telnetRetryDelay)
+	if !sleepCtx(ctx, telnetRetryDelay) {
+		return false
+	}
 	passwordPromptReceived := false
 	attempts = 0
 	maxPasswordAttempts := 5
@@ -326,7 +347,9 @@ func (p *TelnetPlugin) performTelnetAuth(conn net.Conn, username, password strin
 		_ = conn.SetReadDeadline(time.Now().Add(telnetReadTimeout))
 		n, readErr := conn.Read(buffer)
 		if readErr != nil {
-			time.Sleep(telnetReadDelay)
+			if !sleepCtx(ctx, telnetReadDelay) {
+				return false
+			}
 			continue
 		}
 
@@ -339,7 +362,9 @@ func (p *TelnetPlugin) performTelnetAuth(conn net.Conn, username, password strin
 			break
 		}
 
-		time.Sleep(telnetReadDelay)
+		if !sleepCtx(ctx, telnetReadDelay) {
+			return false
+		}
 	}
 
 	if !passwordPromptReceived {
@@ -351,7 +376,9 @@ func (p *TelnetPlugin) performTelnetAuth(conn net.Conn, username, password strin
 		return false
 	}
 
-	time.Sleep(telnetAuthDelay)
+	if !sleepCtx(ctx, telnetAuthDelay) {
+		return false
+	}
 	attempts = 0
 	maxResultAttempts := 5
 
@@ -361,7 +388,9 @@ func (p *TelnetPlugin) performTelnetAuth(conn net.Conn, username, password strin
 		_ = conn.SetReadDeadline(time.Now().Add(telnetReadTimeout))
 		n, err := conn.Read(buffer)
 		if err != nil {
-			time.Sleep(telnetReadDelay)
+			if !sleepCtx(ctx, telnetReadDelay) {
+				return false
+			}
 			continue
 		}
 
@@ -376,7 +405,9 @@ func (p *TelnetPlugin) performTelnetAuth(conn net.Conn, username, password strin
 			return false
 		}
 
-		time.Sleep(telnetReadDelay)
+		if !sleepCtx(ctx, telnetReadDelay) {
+			return false
+		}
 	}
 
 	return false
@@ -634,7 +665,7 @@ func (p *TelnetPlugin) verifyCommandExecution(ctx context.Context, info *common.
 
 		// 需要认证时先登录
 		if username != "" || password != "" {
-			if !p.performTelnetAuth(conn, username, password) {
+			if !p.performTelnetAuth(ctx, conn, username, password) {
 				resultChan <- rceResult{}
 				return
 			}
@@ -644,11 +675,13 @@ func (p *TelnetPlugin) verifyCommandExecution(ctx context.Context, info *common.
 		}
 
 		// 等待 shell 稳定后清空缓冲区
-		time.Sleep(telnetRetryDelay)
+		if !sleepCtx(ctx, telnetRetryDelay) {
+			return
+		}
 		p.drainBuffer(conn)
 
 		// 尝试 Linux/Unix 命令
-		output, err := p.sendCommand(conn, "echo CMD_START && id && uname -a && echo CMD_END\r\n", telnetRCECmdTimeout)
+		output, err := p.sendCommand(ctx, conn, "echo CMD_START && id && uname -a && echo CMD_END\r\n", telnetRCECmdTimeout)
 		if err == nil && strings.Contains(output, "CMD_START") {
 			if osType := p.detectOSType(output); osType != "" {
 				resultChan <- rceResult{true, osType, p.extractEvidence(output)}
@@ -657,7 +690,7 @@ func (p *TelnetPlugin) verifyCommandExecution(ctx context.Context, info *common.
 		}
 
 		// 尝试 Windows 命令
-		output, err = p.sendCommand(conn, "echo CMD_START && whoami && ver && echo CMD_END\r\n", telnetRCECmdTimeout)
+		output, err = p.sendCommand(ctx, conn, "echo CMD_START && whoami && ver && echo CMD_END\r\n", telnetRCECmdTimeout)
 		if err == nil && strings.Contains(output, "CMD_START") {
 			lower := strings.ToLower(output)
 			if strings.Contains(lower, "windows") || strings.Contains(lower, "microsoft") {
@@ -667,7 +700,7 @@ func (p *TelnetPlugin) verifyCommandExecution(ctx context.Context, info *common.
 		}
 
 		// 尝试网络设备命令
-		output, err = p.sendCommand(conn, "show version\r\n", telnetRCECmdTimeout)
+		output, err = p.sendCommand(ctx, conn, "show version\r\n", telnetRCECmdTimeout)
 		if err == nil {
 			if strings.Contains(output, "Cisco IOS") {
 				resultChan <- rceResult{true, "Cisco IOS", p.extractEvidence(output)}
@@ -691,13 +724,15 @@ func (p *TelnetPlugin) verifyCommandExecution(ctx context.Context, info *common.
 }
 
 // sendCommand 发送命令并读取输出
-func (p *TelnetPlugin) sendCommand(conn net.Conn, cmd string, timeout time.Duration) (string, error) {
+func (p *TelnetPlugin) sendCommand(ctx context.Context, conn net.Conn, cmd string, timeout time.Duration) (string, error) {
 	_ = conn.SetWriteDeadline(time.Now().Add(timeout))
 	if _, err := conn.Write([]byte(cmd)); err != nil {
 		return "", err
 	}
 
-	time.Sleep(telnetAuthDelay)
+	if !sleepCtx(ctx, telnetAuthDelay) {
+		return "", ctx.Err()
+	}
 
 	_ = conn.SetReadDeadline(time.Now().Add(timeout))
 	var result strings.Builder
@@ -713,7 +748,9 @@ func (p *TelnetPlugin) sendCommand(conn net.Conn, cmd string, timeout time.Durat
 		if err != nil {
 			break
 		}
-		time.Sleep(telnetReadDelay)
+		if !sleepCtx(ctx, telnetReadDelay) {
+			break
+		}
 	}
 
 	return result.String(), nil

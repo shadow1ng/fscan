@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"encoding/base64"
 	"fmt"
+	"net"
 	"net/http"
 
 	"github.com/shadow1ng/fscan/common"
@@ -53,8 +54,27 @@ func (p *ElasticsearchPlugin) Scan(ctx context.Context, info *common.HostInfo, s
 		}
 	}
 
+	transport := &http.Transport{
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+		DialContext: func(dialCtx context.Context, network, addr string) (net.Conn, error) {
+			return dialServiceTCP(dialCtx, session, addr, config.ModuleTimeout())
+		},
+	}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{
+		Timeout:   config.ModuleTimeout(),
+		Transport: transport,
+	}
+
 	for _, cred := range credentials {
-		if p.testCredential(ctx, info, cred, session) {
+		if ctx.Err() != nil {
+			return &ScanResult{
+				Success: false,
+				Service: "elasticsearch",
+				Error:   ctx.Err(),
+			}
+		}
+		if p.testCredentialWithClient(ctx, client, info, cred, session) {
 			session.LogVuln(i18n.Tr("elasticsearch_credential", target, cred.Username, cred.Password))
 			return &ScanResult{
 				Success:  true,
@@ -75,13 +95,21 @@ func (p *ElasticsearchPlugin) Scan(ctx context.Context, info *common.HostInfo, s
 
 func (p *ElasticsearchPlugin) testCredential(ctx context.Context, info *common.HostInfo, cred Credential, session *common.ScanSession) bool {
 	config := session.Config
-	client := &http.Client{
-		Timeout: config.ModuleTimeout(),
-		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+	transport := &http.Transport{
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: true},
+		DialContext: func(dialCtx context.Context, network, addr string) (net.Conn, error) {
+			return dialServiceTCP(dialCtx, session, addr, config.ModuleTimeout())
 		},
 	}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{
+		Timeout:   config.ModuleTimeout(),
+		Transport: transport,
+	}
+	return p.testCredentialWithClient(ctx, client, info, cred, session)
+}
 
+func (p *ElasticsearchPlugin) testCredentialWithClient(ctx context.Context, client *http.Client, info *common.HostInfo, cred Credential, session *common.ScanSession) bool {
 	// 构建URL
 	protocol := "http"
 	if info.Port == 9443 {

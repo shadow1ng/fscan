@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"net"
 	"strings"
 	"time"
 
@@ -29,7 +30,7 @@ func (p *POP3Plugin) Scan(ctx context.Context, info *common.HostInfo, session *c
 	}
 
 	addr := info.Target()
-	conn, err := session.DialTCP(ctx, "tcp", addr, timeout)
+	conn, err := dialPOP3(ctx, session, addr, info.Port, timeout)
 	if err != nil {
 		return &ScanResult{Success: false, Service: "pop3"}
 	}
@@ -74,9 +75,16 @@ func (p *POP3Plugin) Scan(ctx context.Context, info *common.HostInfo, session *c
 	return serviceResult
 }
 
+func dialPOP3(ctx context.Context, session *common.ScanSession, addr string, port int, timeout time.Duration) (net.Conn, error) {
+	if port == 995 {
+		return dialServiceTLS(ctx, session, addr, timeout)
+	}
+	return dialServiceTCP(ctx, session, addr, timeout)
+}
+
 func (p *POP3Plugin) tryLogin(ctx context.Context, info *common.HostInfo, cred plugins.Credential, timeout time.Duration, session *common.ScanSession) *ScanResult {
 	addr := info.Target()
-	conn, err := session.DialTCP(ctx, "tcp", addr, timeout)
+	conn, err := dialPOP3(ctx, session, addr, info.Port, timeout)
 	if err != nil {
 		return nil
 	}

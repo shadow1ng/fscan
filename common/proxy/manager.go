@@ -55,6 +55,33 @@ func NewProxyManager(config *ProxyConfig) ProxyManager {
 	return m
 }
 
+// NewIsolatedProxyManager 创建与全局代理状态隔离的代理管理器（供 ScanSession 并发使用）。
+// probe 为 true 且为 SOCKS5 时执行一次可靠性探测；返回管理器和该代理是否可靠。
+func NewIsolatedProxyManager(config *ProxyConfig, probe bool) (ProxyManager, bool) {
+	if config == nil {
+		config = DefaultProxyConfig()
+	}
+
+	m := &manager{
+		config: config,
+		stats: &ProxyStats{
+			ProxyType:    config.Type.String(),
+			ProxyAddress: config.Address,
+		},
+		dialerCache: make(map[string]Dialer),
+		cacheExpiry: time.Now().Add(DefaultCacheExpiry),
+	}
+
+	reliable := true
+	if probe && config.Type == ProxyTypeSOCKS5 {
+		if dialer, err := m.createSOCKS5Dialer(); err == nil {
+			reliable = ProbeProxyBehavior(dialer, config.Timeout)
+		}
+	}
+
+	return m, reliable
+}
+
 // GetDialer 获取普通拨号器
 func (m *manager) GetDialer() (Dialer, error) {
 	m.mu.RLock()

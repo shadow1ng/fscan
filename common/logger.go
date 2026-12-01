@@ -15,16 +15,21 @@ import (
 
 var (
 	globalLogger     *logging.Logger
-	loggerOnce       sync.Once
-	loggerMu         sync.Mutex
+	loggerMu         sync.RWMutex
 	silentLoggerRefs int
 )
 
-func getGlobalLogger() *logging.Logger {
+func ensureGlobalLogger() *logging.Logger {
+	loggerMu.RLock()
+	l := globalLogger
+	loggerMu.RUnlock()
+	if l != nil {
+		return l
+	}
+
 	loggerMu.Lock()
 	defer loggerMu.Unlock()
-
-	loggerOnce.Do(func() {
+	if globalLogger == nil {
 		fv := GetFlagVars()
 		level := getLogLevelFromString(fv.LogLevel)
 		config := &logging.LoggerConfig{
@@ -40,8 +45,17 @@ func getGlobalLogger() *logging.Logger {
 		}
 		globalLogger = logging.NewLogger(config)
 		globalLogger.SetCoordinatedOutput(LogWithProgress)
-	})
+	}
 	return globalLogger
+}
+
+func withGlobalLogger(fn func(*logging.Logger)) {
+	ensureGlobalLogger()
+	loggerMu.RLock()
+	defer loggerMu.RUnlock()
+	if globalLogger != nil {
+		fn(globalLogger)
+	}
 }
 
 func getLogLevelFromString(levelStr string) logging.LogLevel {
@@ -69,23 +83,23 @@ func getLogLevelFromString(levelStr string) logging.LogLevel {
 
 // InitLogger 初始化日志系统
 func InitLogger() {
-	getGlobalLogger().Initialize()
+	withGlobalLogger(func(l *logging.Logger) { l.Initialize() })
 }
 
 // LogDebug 输出调试日志
-func LogDebug(msg string) { getGlobalLogger().Debug(msg) }
+func LogDebug(msg string) { withGlobalLogger(func(l *logging.Logger) { l.Debug(msg) }) }
 
 // LogInfo 输出信息日志
-func LogInfo(msg string) { getGlobalLogger().Info(msg) }
+func LogInfo(msg string) { withGlobalLogger(func(l *logging.Logger) { l.Info(msg) }) }
 
 // LogSuccess 输出成功日志（Web指纹等）
-func LogSuccess(result string) { getGlobalLogger().Success(result) }
+func LogSuccess(result string) { withGlobalLogger(func(l *logging.Logger) { l.Success(result) }) }
 
 // LogVuln 输出漏洞/重要发现日志（密码成功、漏洞等）
-func LogVuln(result string) { getGlobalLogger().Vuln(result) }
+func LogVuln(result string) { withGlobalLogger(func(l *logging.Logger) { l.Vuln(result) }) }
 
 // LogError 输出错误日志
-func LogError(errMsg string) { getGlobalLogger().Error(errMsg) }
+func LogError(errMsg string) { withGlobalLogger(func(l *logging.Logger) { l.Error(errMsg) }) }
 
 // CloseLogger 关闭日志系统，释放文件资源
 func CloseLogger() {
@@ -119,11 +133,11 @@ func PushSilentLogger() func() {
 func resetLoggerLocked() {
 	closeLoggerLocked()
 	globalLogger = nil
-	loggerOnce = sync.Once{}
 }
 
 func closeLoggerLocked() {
 	if globalLogger != nil {
 		globalLogger.Close()
+		globalLogger = nil
 	}
 }

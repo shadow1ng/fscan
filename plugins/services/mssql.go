@@ -25,7 +25,6 @@ func NewMSSQLPlugin() *MSSQLPlugin {
 
 func (p *MSSQLPlugin) Scan(ctx context.Context, info *common.HostInfo, session *common.ScanSession) *ScanResult {
 	config := session.Config
-	state := session.State
 	if config.DisableBrute {
 		return p.identifyService(ctx, info, session)
 	}
@@ -42,7 +41,7 @@ func (p *MSSQLPlugin) Scan(ctx context.Context, info *common.HostInfo, session *
 	}
 
 	// 使用公共框架进行并发凭据测试
-	authFn := p.createAuthFunc(info, config, state)
+	authFn := p.createAuthFunc(info, session)
 	testConfig := DefaultConcurrentTestConfigWithTarget(config, info)
 
 	result := TestCredentialsConcurrently(ctx, credentials, authFn, "mssql", testConfig)
@@ -55,18 +54,20 @@ func (p *MSSQLPlugin) Scan(ctx context.Context, info *common.HostInfo, session *
 }
 
 // createAuthFunc 创建MSSQL认证函数
-func (p *MSSQLPlugin) createAuthFunc(info *common.HostInfo, config *common.Config, state *common.State) AuthFunc {
+func (p *MSSQLPlugin) createAuthFunc(info *common.HostInfo, session *common.ScanSession) AuthFunc {
 	return func(ctx context.Context, cred Credential) *AuthResult {
-		return p.doMSSQLAuth(ctx, info, cred, config, state)
+		return p.doMSSQLAuth(ctx, info, cred, session)
 	}
 }
 
 // doMSSQLAuth 执行MSSQL认证
-func (p *MSSQLPlugin) doMSSQLAuth(ctx context.Context, info *common.HostInfo, cred Credential, config *common.Config, state *common.State) *AuthResult {
+func (p *MSSQLPlugin) doMSSQLAuth(ctx context.Context, info *common.HostInfo, cred Credential, session *common.ScanSession) *AuthResult {
+	config := session.Config
+	state := session.State
 	authCtx, cancel := context.WithTimeout(ctx, config.ModuleTimeout())
 	defer cancel()
 
-	_, err := mssqlRawLogin(authCtx, info.Host, info.Port, cred.Username, cred.Password, config.ModuleTimeout())
+	_, err := mssqlRawLoginWithSession(authCtx, session, info.Host, info.Port, cred.Username, cred.Password, config.ModuleTimeout())
 	if err != nil {
 		state.IncrementTCPFailedPacketCount()
 		return &AuthResult{

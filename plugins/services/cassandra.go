@@ -29,7 +29,6 @@ func NewCassandraPlugin() *CassandraPlugin {
 
 func (p *CassandraPlugin) Scan(ctx context.Context, info *common.HostInfo, session *common.ScanSession) *ScanResult {
 	config := session.Config
-	state := session.State
 	target := info.Target()
 
 	if config.DisableBrute {
@@ -50,7 +49,7 @@ func (p *CassandraPlugin) Scan(ctx context.Context, info *common.HostInfo, sessi
 		}
 	}
 
-	authFn := p.createAuthFunc(info, config, state)
+	authFn := p.createAuthFunc(info, session)
 	testConfig := DefaultConcurrentTestConfigWithTarget(config, info)
 
 	result := TestCredentialsConcurrently(ctx, credentials, authFn, "cassandra", testConfig)
@@ -62,9 +61,9 @@ func (p *CassandraPlugin) Scan(ctx context.Context, info *common.HostInfo, sessi
 	return result
 }
 
-func (p *CassandraPlugin) createAuthFunc(info *common.HostInfo, config *common.Config, state *common.State) AuthFunc {
+func (p *CassandraPlugin) createAuthFunc(info *common.HostInfo, session *common.ScanSession) AuthFunc {
 	return func(ctx context.Context, cred Credential) *AuthResult {
-		return p.doCassandraAuth(ctx, info, cred, config, state)
+		return p.doCassandraAuth(ctx, info, cred, session)
 	}
 }
 
@@ -86,12 +85,13 @@ const (
 	maxCQLFrameBody = 1024 * 1024
 )
 
-func (p *CassandraPlugin) doCassandraAuth(ctx context.Context, info *common.HostInfo, cred Credential, config *common.Config, state *common.State) *AuthResult {
+func (p *CassandraPlugin) doCassandraAuth(ctx context.Context, info *common.HostInfo, cred Credential, session *common.ScanSession) *AuthResult {
+	config := session.Config
+	state := session.State
 	addr := info.Target()
 	timeout := config.ModuleTimeout()
 
-	dialer := net.Dialer{Timeout: timeout}
-	conn, err := dialer.DialContext(ctx, "tcp", addr)
+	conn, err := dialServiceTCP(ctx, session, addr, timeout)
 	if err != nil {
 		state.IncrementTCPFailedPacketCount()
 		return &AuthResult{Success: false, ErrorType: classifyCassandraErrorType(err), Error: err}
@@ -273,10 +273,8 @@ func (p *CassandraPlugin) tryNoAuthConnection(ctx context.Context, info *common.
 	addr := info.Target()
 	timeout := config.ModuleTimeout()
 
-	dialer := net.Dialer{Timeout: timeout}
-	conn, err := dialer.DialContext(ctx, "tcp", addr)
+	conn, err := dialServiceTCP(ctx, session, addr, timeout)
 	if err != nil {
-		state.IncrementTCPFailedPacketCount()
 		return nil
 	}
 	defer conn.Close()
@@ -325,10 +323,8 @@ func (p *CassandraPlugin) identifyService(ctx context.Context, info *common.Host
 	addr := info.Target()
 	timeout := config.ModuleTimeout()
 
-	dialer := net.Dialer{Timeout: timeout}
-	conn, err := dialer.DialContext(ctx, "tcp", addr)
+	conn, err := dialServiceTCP(ctx, session, addr, timeout)
 	if err != nil {
-		state.IncrementTCPFailedPacketCount()
 		return &ScanResult{Success: false, Service: "cassandra", Error: err}
 	}
 	defer conn.Close()

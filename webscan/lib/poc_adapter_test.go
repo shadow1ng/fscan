@@ -166,12 +166,15 @@ http:
 		t.Errorf("Poc.Name = %v, want %v", poc.Name, "Test Nuclei Template")
 	}
 
-	// Nuclei的两个path应该转换为2个rule
-	if len(poc.Rules) != 2 {
-		t.Errorf("len(Poc.Rules) = %v, want %v", len(poc.Rules), 2)
+	// Nuclei的两个path是OR语义，应该转换为2个规则组
+	if len(poc.Groups) != 2 {
+		t.Fatalf("len(Poc.Groups) = %v, want %v", len(poc.Groups), 2)
 	}
-	if poc.Rules[0].Path != "/admin" || poc.Rules[1].Path != "/api" {
-		t.Fatalf("Nuclei paths = %q, %q; want /admin, /api", poc.Rules[0].Path, poc.Rules[1].Path)
+	if len(poc.Groups[0].Value) != 1 || len(poc.Groups[1].Value) != 1 {
+		t.Fatalf("unexpected group rule counts: %d, %d", len(poc.Groups[0].Value), len(poc.Groups[1].Value))
+	}
+	if poc.Groups[0].Value[0].Path != "/admin" || poc.Groups[1].Value[0].Path != "/api" {
+		t.Fatalf("Nuclei paths = %q, %q; want /admin, /api", poc.Groups[0].Value[0].Path, poc.Groups[1].Value[0].Path)
 	}
 
 	if poc.Detail.Author != "pdteam" {
@@ -179,7 +182,7 @@ http:
 	}
 
 	// 验证expression包含word匹配
-	if poc.Rules[0].Expression == "" {
+	if poc.Groups[0].Value[0].Expression == "" {
 		t.Error("Rule.Expression should not be empty")
 	}
 }

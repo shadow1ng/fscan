@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/shadow1ng/fscan/common"
 	"github.com/shadow1ng/fscan/common/i18n"
@@ -27,19 +28,23 @@ func NewRDPPlugin() *RDPPlugin {
 	}
 }
 
+// grdp 的 login.LogLever / login.Socks5Proxy 是第三方库包级全局变量，用互斥锁避免并发扫描串代理。
+var rdpGlobalMu sync.Mutex
+
 // Scan 执行RDP扫描 - 系统指纹识别 + 真实暴力破解
 func (p *RDPPlugin) Scan(ctx context.Context, info *common.HostInfo, session *common.ScanSession) *ScanResult {
 	config := session.Config
 	state := session.State
 	target := info.Target()
 
-	// 配置grdp日志级别
+	rdpGlobalMu.Lock()
+	prevProxy := login.Socks5Proxy
 	login.LogLever = glog.NONE // 静默模式，避免干扰输出
-
-	// 配置代理
-	if config.Network.Socks5Proxy != "" {
-		login.Socks5Proxy = config.Network.Socks5Proxy
-	}
+	login.Socks5Proxy = config.Network.Socks5Proxy
+	defer func() {
+		login.Socks5Proxy = prevProxy
+		rdpGlobalMu.Unlock()
+	}()
 
 	// 生成测试凭据（提前生成，用于判断是否为单一凭据测试）
 	credentials := GenerateCredentials("rdp", config)

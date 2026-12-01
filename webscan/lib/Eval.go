@@ -139,6 +139,9 @@ func MakeVarDecl(key, value string) *exprpb.Decl {
 	}
 }
 
+// baseProgCache 跨目标、跨会话共享基础 CEL 环境下的已编译 Program，避免重复编译 AST。
+var baseProgCache sync.Map // map[string]cel.Program
+
 // CelProgCache 缓存编译后的 CEL Program，避免同一 POC 内重复编译
 // 在 executePoc 中创建，同一个 POC 的所有规则/参数组合共享
 type CelProgCache map[string]cel.Program
@@ -155,8 +158,15 @@ func EvaluateCached(env *cel.Env, expression string, params map[string]interface
 	}
 
 	var program cel.Program
+	useGlobalBaseCache := env == baseEnv && baseEnv != nil
 
-	if cache != nil {
+	if useGlobalBaseCache {
+		if cached, ok := baseProgCache.Load(expression); ok {
+			if prog, ok := cached.(cel.Program); ok {
+				program = prog
+			}
+		}
+	} else if cache != nil {
 		if cached, ok := cache[expression]; ok {
 			program = cached
 		}
@@ -174,7 +184,9 @@ func EvaluateCached(env *cel.Env, expression string, params map[string]interface
 			return nil, fmt.Errorf("%s: %w", i18n.GetText("webscan_program_create_failed"), err)
 		}
 
-		if cache != nil {
+		if useGlobalBaseCache {
+			baseProgCache.Store(expression, program)
+		} else if cache != nil {
 			cache[expression] = program
 		}
 	}
@@ -486,7 +498,7 @@ func DoRequest(req *http.Request, redirect bool, session *common.ScanSession) (*
 			if err != nil {
 				reason = err.Error()
 			}
-			common.LogError(i18n.Tr("webscan_request_restricted", req.URL.String(), reason))
+			session.LogError(i18n.Tr("webscan_request_restricted", req.URL.String(), reason))
 			return nil, fmt.Errorf("%s", i18n.Tr("network_rate_limited", reason))
 		}
 	} else {
@@ -502,11 +514,7 @@ func DoRequest(req *http.Request, redirect bool, session *common.ScanSession) (*
 		err   error
 	)
 
-	if redirect {
-		oResp, err = requestClient(true).Do(req)
-	} else {
-		oResp, err = requestClient(false).Do(req)
-	}
+	oResp, err = GetSessionHTTPClient(session, redirect, false).Do(req)
 
 	// 标准TLS握手级别失败时，尝试国密TLS客户端
 	// 跳过连接超时、拒绝等非 TLS 相关错误，避免无意义的国密握手尝试
@@ -516,17 +524,9 @@ func DoRequest(req *http.Request, redirect bool, session *common.ScanSession) (*
 				req.Body = body
 			}
 		}
-		if redirect {
-			if clientGM := gmRequestClient(true); clientGM != nil {
-				if oResp2, err2 := clientGM.Do(req); err2 == nil {
-					oResp, err = oResp2, nil
-				}
-			}
-		} else {
-			if clientGM := gmRequestClient(false); clientGM != nil {
-				if oResp2, err2 := clientGM.Do(req); err2 == nil {
-					oResp, err = oResp2, nil
-				}
+		if clientGM := GetSessionHTTPClient(session, redirect, true); clientGM != nil {
+			if oResp2, err2 := clientGM.Do(req); err2 == nil {
+				oResp, err = oResp2, nil
 			}
 		}
 	}
@@ -548,30 +548,6 @@ func DoRequest(req *http.Request, redirect bool, session *common.ScanSession) (*
 	}
 
 	return resp, err
-}
-
-func requestClient(redirect bool) *http.Client {
-	if redirect {
-		if Client != nil {
-			return Client
-		}
-		return http.DefaultClient
-	}
-	if ClientNoRedirect != nil {
-		return ClientNoRedirect
-	}
-	return &http.Client{
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
-		},
-	}
-}
-
-func gmRequestClient(redirect bool) *http.Client {
-	if redirect {
-		return ClientGM
-	}
-	return ClientNoRedirectGM
 }
 
 // ParseURL 解析 TargetURL 并转换为自定义 TargetURL 类型

@@ -77,8 +77,14 @@ http:
 	fmt.Printf("   ✓ 名称: %s\n", poc2.GetName())
 
 	fscanPoc2, _ := poc2.ToFscanPoc()
-	fmt.Printf("   ✓ 规则数: %d (Nuclei的2个path转为2个rule)\n", len(fscanPoc2.Rules))
-	fmt.Printf("   ✓ 第一条规则表达式: %s\n", fscanPoc2.Rules[0].Expression[:80]+"...")
+	fmt.Printf("   ✓ 规则组数: %d (Nuclei的2个path转为2个OR规则组)\n", len(fscanPoc2.Groups))
+	if len(fscanPoc2.Groups) > 0 && len(fscanPoc2.Groups[0].Value) > 0 {
+		expr := fscanPoc2.Groups[0].Value[0].Expression
+		if len(expr) > 80 {
+			expr = expr[:80] + "..."
+		}
+		fmt.Printf("   ✓ 第一条规则表达式: %s\n", expr)
+	}
 	fmt.Println()
 
 	// 示例3: 格式检测

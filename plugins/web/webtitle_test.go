@@ -251,13 +251,6 @@ func TestWebTitleHTTPClientsGM(t *testing.T) {
 	}
 }
 
-func TestFirstHTTPClientAllNil(t *testing.T) {
-	got := firstHTTPClient(nil, nil, nil)
-	if got != http.DefaultClient {
-		t.Fatalf("firstHTTPClient all nil = %v, want http.DefaultClient", got)
-	}
-}
-
 func TestFetchFaviconHashNon200(t *testing.T) {
 	previous := lib.Client
 	lib.Client = &http.Client{

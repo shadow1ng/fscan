@@ -36,15 +36,21 @@ type ResultStore struct {
 	db *sql.DB
 }
 
-// 全局结果存储
-var globalResultStore *ResultStore
+// 全局结果存储（按需懒初始化，避免包 init() 产生磁盘 I/O 与 panic）
+var (
+	globalResultStoreOnce sync.Once
+	globalResultStore     *ResultStore
+)
 
-func init() {
-	store, err := NewResultStore()
-	if err != nil {
-		panic(fmt.Sprintf("failed to init result store: %v", err))
-	}
-	globalResultStore = store
+func getGlobalResultStore() *ResultStore {
+	globalResultStoreOnce.Do(func() {
+		store, err := NewResultStore()
+		if err != nil {
+			panic(fmt.Sprintf("failed to init result store: %v", err))
+		}
+		globalResultStore = store
+	})
+	return globalResultStore
 }
 
 // dbPath 返回数据库文件路径
@@ -275,7 +281,7 @@ type ResultHandler struct {
 // NewResultHandler 创建结果处理器
 func NewResultHandler() *ResultHandler {
 	return &ResultHandler{
-		store: globalResultStore,
+		store: getGlobalResultStore(),
 	}
 }
 

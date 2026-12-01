@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/shadow1ng/fscan/common"
 	"github.com/shadow1ng/fscan/common/i18n"
@@ -40,36 +42,46 @@ func DetectHTTPSchemeContext(ctx context.Context, host string, port int, config 
 	timeout := config.Network.WebTimeout
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
 
-	// 第一步：尝试标准TLS握手（优先检测HTTPS）
-	tlsDialer := &net.Dialer{Timeout: timeout}
-	tlsConn, err := tls.DialWithDialer(
-		tlsDialer,
-		"tcp", addr,
-		&tls.Config{
+	dialRaw := func() (net.Conn, error) {
+		if session != nil {
+			return session.DialTCP(ctx, "tcp", addr, timeout)
+		}
+		return (&net.Dialer{Timeout: timeout}).DialContext(ctx, "tcp", addr)
+	}
+
+	// 第一步：尝试标准TLS握手（优先检测HTTPS，走 session.DialTCP 以支持代理/限速/ctx）
+	rawConn, err := dialRaw()
+	if err == nil {
+		if timeout > 0 {
+			_ = rawConn.SetDeadline(time.Now().Add(timeout))
+		}
+		tlsConn := tls.Client(rawConn, &tls.Config{
 			InsecureSkipVerify: true,
 			MinVersion:         tls.VersionTLS10,
-		},
-	)
-
-	if err == nil {
+		})
+		err = tlsConn.HandshakeContext(ctx)
 		_ = tlsConn.Close()
-		return "https"
+		if err == nil {
+			return "https"
+		}
 	}
 
 	// 第二步：仅在标准 TLS 握手级别失败（cipher/protocol 不兼容）时尝试国密
 	// 连接级别失败（timeout/refused/非 TLS 端口）不需要尝试
 	if maybeGMTLS(err) {
-		gmConn, gmErr := gmtls.DialWithDialer(
-			tlsDialer,
-			"tcp", addr,
-			&gmtls.Config{
+		if gmRaw, dialErr := dialRaw(); dialErr == nil {
+			if timeout > 0 {
+				_ = gmRaw.SetDeadline(time.Now().Add(timeout))
+			}
+			gmConn := gmtls.Client(gmRaw, &gmtls.Config{
 				GMSupport:          gmtls.NewGMSupport(),
 				InsecureSkipVerify: true,
-			},
-		)
-		if gmErr == nil {
+			})
+			gmErr := gmConn.Handshake()
 			_ = gmConn.Close()
-			return "https-gm"
+			if gmErr == nil {
+				return "https-gm"
+			}
 		}
 	}
 
@@ -212,7 +224,7 @@ func (w *WebPortDetector) tryHTTP(ctx context.Context, client *http.Client, sess
 
 // globalState 全局 State 兼容指针（向后兼容不接受 State 的旧调用方）
 // 新代码应通过 State 方法访问服务缓存
-var globalState *common.State
+var globalState atomic.Pointer[common.State]
 
 // IsWebServiceByFingerprint 基于服务指纹判断Web服务 - 保持API兼容
 // 服务识别规则 - 编译期常量，避免运行时分配
@@ -280,14 +292,14 @@ func isDefinitelyNonWeb(serviceInfo *ServiceInfo) bool {
 
 // SetGlobalState 设置全局 State（RunScan 入口调用，兼容旧代码路径）
 func SetGlobalState(state *common.State) {
-	globalState = state
+	globalState.Store(state)
 }
 
 func resolveState(state *common.State) *common.State {
 	if state != nil {
 		return state
 	}
-	return globalState
+	return globalState.Load()
 }
 
 // CacheServiceInfoWithState 缓存服务信息到指定 State
@@ -342,6 +354,21 @@ func GetWebServiceInfoWithState(state *common.State, host string, port int) (*Se
 		return nil, false
 	}
 	return info, true
+}
+
+// SetWebServiceProtocolWithState 线程安全地更新缓存的 Web 服务协议（写时复制，避免并发写 Extras map）
+func SetWebServiceProtocolWithState(state *common.State, host string, port int, protocol string) {
+	info, exists := GetCachedServiceInfoWithState(state, host, port)
+	if !exists || info == nil {
+		return
+	}
+	cloned := *info
+	cloned.Extras = make(map[string]string, len(info.Extras)+1)
+	for k, v := range info.Extras {
+		cloned.Extras[k] = v
+	}
+	cloned.Extras["protocol"] = protocol
+	CacheServiceInfoWithState(state, host, port, &cloned)
 }
 
 // IsMarkedWebService 检查是否为 Web 服务（使用全局 State）
@@ -488,7 +515,11 @@ func (s *WebScanStrategy) createTargetFromURLWithSession(baseInfo common.HostInf
 	}
 
 	// 标记为Web服务，确保Web插件能识别此目标
-	MarkAsWebService(urlInfo.Host, urlInfo.Port, &ServiceInfo{Name: "http"})
+	var targetState *common.State
+	if session != nil {
+		targetState = session.State
+	}
+	CacheServiceInfoWithState(targetState, urlInfo.Host, urlInfo.Port, &ServiceInfo{Name: "http"})
 
 	return &urlInfo
 }
