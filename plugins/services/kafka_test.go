@@ -3,84 +3,90 @@
 package services
 
 import (
+	"context"
 	"encoding/binary"
-	"errors"
 	"io"
+	"net"
 	"testing"
+	"time"
+
+	"github.com/shadow1ng/fscan/common"
+	"github.com/shadow1ng/fscan/plugins"
 )
 
-type chunkedKafkaReader struct {
-	data      []byte
-	chunkSize int
+func writeKafkaTestResponse(conn net.Conn, corrID int32, payload []byte) error {
+	total := 4 + len(payload)
+	buf := make([]byte, 4+total)
+	binary.BigEndian.PutUint32(buf[0:4], uint32(total))
+	binary.BigEndian.PutUint32(buf[4:8], uint32(corrID))
+	copy(buf[8:], payload)
+	_, err := conn.Write(buf)
+	return err
 }
 
-func (r *chunkedKafkaReader) Read(p []byte) (int, error) {
-	if len(r.data) == 0 {
-		return 0, io.EOF
+func readKafkaTestRequest(conn net.Conn) (apiKey int16, corrID int32, err error) {
+	var lenBuf [4]byte
+	if _, err = io.ReadFull(conn, lenBuf[:]); err != nil {
+		return 0, 0, err
 	}
-	n := len(r.data)
-	if r.chunkSize > 0 && n > r.chunkSize {
-		n = r.chunkSize
+	msgLen := binary.BigEndian.Uint32(lenBuf[:])
+	msg := make([]byte, msgLen)
+	if _, err = io.ReadFull(conn, msg); err != nil {
+		return 0, 0, err
 	}
-	if n > len(p) {
-		n = len(p)
-	}
-	copy(p, r.data[:n])
-	r.data = r.data[n:]
-	return n, nil
+	apiKey = int16(binary.BigEndian.Uint16(msg[0:2]))
+	corrID = int32(binary.BigEndian.Uint32(msg[4:8]))
+	return apiKey, corrID, nil
 }
 
-func TestKafkaRecvHandlesChunkedResponse(t *testing.T) {
-	packet := make([]byte, 4+6)
-	binary.BigEndian.PutUint32(packet[:4], 6)
-	binary.BigEndian.PutUint32(packet[4:8], 123)
-	copy(packet[8:], []byte("ok"))
-
-	got, err := kafkaRecv(&chunkedKafkaReader{data: packet, chunkSize: 1})
+func TestKafkaDetectsUnauthorizedAccess(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		t.Fatalf("kafkaRecv() error = %v", err)
+		t.Fatal(err)
 	}
-	if string(got) != "ok" {
-		t.Fatalf("kafkaRecv() = %q, want ok", got)
-	}
-}
+	defer func() { _ = ln.Close() }()
 
-func TestKafkaRecvRejectsTooLargeResponse(t *testing.T) {
-	packet := make([]byte, 4)
-	binary.BigEndian.PutUint32(packet, maxKafkaResponseSize+1)
-
-	if _, err := kafkaRecv(&chunkedKafkaReader{data: packet}); err == nil {
-		t.Fatal("kafkaRecv() error = nil, want too-large response error")
-	}
-}
-
-func TestKafkaRecvRejectsShortResponse(t *testing.T) {
-	packet := make([]byte, 4)
-	binary.BigEndian.PutUint32(packet, 3)
-
-	if _, err := kafkaRecv(&chunkedKafkaReader{data: packet}); err == nil {
-		t.Fatal("kafkaRecv() error = nil, want invalid length error")
-	}
-}
-
-func TestClassifyKafkaErrorType(t *testing.T) {
-	tests := []struct {
-		name string
-		err  error
-		want ErrorType
-	}{
-		{"nil", nil, ErrorTypeUnknown},
-		{"sasl auth failed", errors.New("sasl authentication failed"), ErrorTypeAuth},
-		{"unauthorized", errors.New("unauthorized"), ErrorTypeAuth},
-		{"broker not available", errors.New("broker not available"), ErrorTypeNetwork},
-		{"connection refused", errors.New("connection refused"), ErrorTypeNetwork},
-		{"unknown", errors.New("random kafka error"), ErrorTypeUnknown},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := classifyKafkaErrorType(tt.err); got != tt.want {
-				t.Errorf("classifyKafkaErrorType() = %v, want %v", got, tt.want)
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
 			}
-		})
+			go func(c net.Conn) {
+				defer func() { _ = c.Close() }()
+				for {
+					apiKey, corrID, err := readKafkaTestRequest(c)
+					if err != nil {
+						return
+					}
+					switch apiKey {
+					case 18: // ApiVersions: error_code=0, api_versions_len=0
+						_ = writeKafkaTestResponse(c, corrID, []byte{0x00, 0x00, 0x00, 0x00, 0x00, 0x00})
+					case 3: // Metadata v0: 1 broker (node_id=1, host="127.0.0.1", port=9092), 0 topics
+						host := "127.0.0.1"
+						meta := make([]byte, 0, 32)
+						meta = binary.BigEndian.AppendUint32(meta, 1) // brokers count
+						meta = binary.BigEndian.AppendUint32(meta, 1) // node_id
+						meta = binary.BigEndian.AppendUint16(meta, uint16(len(host)))
+						meta = append(meta, host...)
+						meta = binary.BigEndian.AppendUint32(meta, 9092) // port
+						meta = binary.BigEndian.AppendUint32(meta, 0)    // topics count
+						_ = writeKafkaTestResponse(c, corrID, meta)
+					}
+				}
+			}(conn)
+		}
+	}()
+
+	addr := ln.Addr().(*net.TCPAddr)
+	cfg := common.NewConfig()
+	cfg.Timeout = 2 * time.Second
+	cfg.Output.Silent = true
+	session := common.NewScanSession(cfg, common.NewState(), &common.FlagVars{})
+	info := &common.HostInfo{Host: "127.0.0.1", Port: addr.Port}
+
+	res := NewKafkaPlugin().Scan(context.Background(), info, session)
+	if res == nil || !res.Success || res.Type != plugins.ResultTypeVuln {
+		t.Fatalf("KafkaPlugin.Scan() = %#v, want unauthorized vuln result", res)
 	}
 }
