@@ -314,24 +314,39 @@ func executeRules(oReq *http.Request, p *Poc, variableMap map[string]interface{}
 
 var regexCache sync.Map
 
+func compileSearchRegex(pattern string) (*regexp.Regexp, error) {
+	if cached, ok := regexCache.Load(pattern); ok {
+		if r, ok := cached.(*regexp.Regexp); ok {
+			return r, nil
+		}
+	}
+	compiled, err := regexp.Compile(pattern)
+	if err != nil {
+		return nil, err
+	}
+	actual, _ := regexCache.LoadOrStore(pattern, compiled)
+	r, _ := actual.(*regexp.Regexp)
+	return r, nil
+}
+
 // doSearch 在响应体中执行正则匹配并提取命名捕获组
 func doSearch(re string, body string) map[string]string {
-	// 编译正则表达式（带缓存）
-	var r *regexp.Regexp
-	if cached, ok := regexCache.Load(re); ok {
-		r, _ = cached.(*regexp.Regexp)
-	} else {
-		compiled, err := regexp.Compile(re)
-		if err != nil {
-			common.LogError(i18n.Tr("webscan_regex_compile_error", err))
-			return nil
-		}
-		actual, _ := regexCache.LoadOrStore(re, compiled)
-		r, _ = actual.(*regexp.Regexp)
+	r, err := compileSearchRegex(re)
+	if err != nil {
+		common.LogError(i18n.Tr("webscan_regex_compile_error", err))
+		return nil
 	}
 
-	// 执行正则匹配
+	// 执行正则匹配；由于 ParseResponse 将 Header 键规范化为小写，
+	// 对 Set-Cookie: 搜索在精确匹配未命中时自动回退大小写不敏感匹配。
 	result := r.FindStringSubmatch(body)
+	isSetCookie := strings.HasPrefix(strings.ToLower(strings.TrimPrefix(re, "(?i)")), "set-cookie:")
+	if len(result) <= 1 && isSetCookie && !strings.HasPrefix(re, "(?i)") {
+		if ci, ciErr := compileSearchRegex("(?i)" + re); ciErr == nil {
+			r = ci
+			result = r.FindStringSubmatch(body)
+		}
+	}
 	names := r.SubexpNames()
 
 	// 处理匹配结果
@@ -340,7 +355,7 @@ func doSearch(re string, body string) map[string]string {
 		for i, name := range names {
 			if i > 0 && i < len(result) && name != "" {
 				// 特殊处理Set-Cookie头：剥离Path/Expires等属性，仅保留key=value
-				if strings.HasPrefix(re, "Set-Cookie:") {
+				if isSetCookie {
 					paramsMap[name] = optimizeCookies(result[i])
 				} else {
 					paramsMap[name] = result[i]

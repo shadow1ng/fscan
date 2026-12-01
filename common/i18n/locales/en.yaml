@@ -590,6 +590,8 @@ ldap_service:
   other: "LDAP {{.Arg1}} {{.Arg2}}"
 kafka_credential:
   other: "Kafka {{.Arg1}} {{.Arg2}}:{{.Arg3}}"
+kafka_unauth:
+  other: "Kafka {{.Arg1}} unauthorized access"
 kafka_service:
   other: "Kafka {{.Arg1}} {{.Arg2}}"
 ftp_service:

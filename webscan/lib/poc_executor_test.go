@@ -895,3 +895,13 @@ func TestEvalSetStillEvaluatesExpressions(t *testing.T) {
 		t.Fatalf("randomLowercase result length = %d, want 6", len(got))
 	}
 }
+
+func TestDoSearchMatchesCaseInsensitiveSetCookieHeader(t *testing.T) {
+	headers := GetHeader(map[string]string{
+		"set-cookie": "PHPSESSID=test123; path=/; HttpOnly",
+	})
+	got := doSearch("Set-Cookie:(?P<cookie>.*?)\n", headers)
+	if got["cookie"] != "PHPSESSID=test123" {
+		t.Fatalf("doSearch Set-Cookie = %q, want %q", got["cookie"], "PHPSESSID=test123")
+	}
+}

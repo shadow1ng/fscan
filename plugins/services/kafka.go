@@ -35,6 +35,12 @@ func (p *KafkaPlugin) Scan(ctx context.Context, info *common.HostInfo, session *
 
 	target := info.Target()
 
+	// 先检测未授权访问（PLAINTEXT 监听器无需认证即可拉取 Metadata）
+	if result := p.testUnauthorizedAccess(ctx, info, session); result != nil && result.Success {
+		session.LogVuln(i18n.Tr("kafka_unauth", target))
+		return result
+	}
+
 	credentials := GenerateCredentials("kafka", config)
 	if len(credentials) == 0 {
 		return &ScanResult{
@@ -234,6 +240,70 @@ func classifyKafkaErrorType(err error) ErrorType {
 		"no available brokers",
 	)
 	return ClassifyError(err, kafkaAuthErrors, kafkaNetworkErrors)
+}
+
+// ── 未授权访问检测 ──────────────────────────────────────────────
+
+func (p *KafkaPlugin) testUnauthorizedAccess(ctx context.Context, info *common.HostInfo, session *common.ScanSession) *ScanResult {
+	config := session.Config
+	state := session.State
+	target := info.Target()
+	timeout := config.ModuleTimeout()
+
+	conn, err := session.DialTCP(ctx, "tcp", target, timeout)
+	if err != nil {
+		return nil
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(timeout))
+
+	// Step 1: ApiVersions (api_key=18, api_version=0)
+	if err := kafkaSend(conn, 18, 0, nil); err != nil {
+		return nil
+	}
+	apiResp, err := kafkaRecv(conn)
+	if err != nil || len(apiResp) < 2 || int16(binary.BigEndian.Uint16(apiResp[:2])) != 0 {
+		return nil
+	}
+
+	// Step 2: Metadata (api_key=3, api_version=0, empty topics array)
+	metaBody := []byte{0x00, 0x00, 0x00, 0x00}
+	if err := kafkaSend(conn, 3, 0, metaBody); err != nil {
+		return nil
+	}
+	metaResp, err := kafkaRecv(conn)
+	if err != nil || !isValidKafkaMetadataResponse(metaResp) {
+		return nil
+	}
+
+	state.IncrementTCPSuccessPacketCount()
+	return &ScanResult{
+		Type:    plugins.ResultTypeVuln,
+		Success: true,
+		Service: "kafka",
+		VulInfo: i18n.GetText("unauthorized_access"),
+	}
+}
+
+// isValidKafkaMetadataResponse 校验 Metadata v0 响应是否包含至少一个合法 broker。
+// 格式: [4B brokers_count] ([4B node_id][2B host_len][host][4B port])...
+func isValidKafkaMetadataResponse(resp []byte) bool {
+	if len(resp) < 4 {
+		return false
+	}
+	brokerCount := int32(binary.BigEndian.Uint32(resp[:4]))
+	if brokerCount <= 0 || brokerCount > 10000 {
+		return false
+	}
+	// 校验第一个 broker 的基本结构：node_id(4) + host_len(2) + host + port(4)
+	if len(resp) < 10 {
+		return false
+	}
+	hostLen := int(int16(binary.BigEndian.Uint16(resp[8:10])))
+	if hostLen < 0 || 10+hostLen+4 > len(resp) {
+		return false
+	}
+	return true
 }
 
 // ── 服务识别 ────────────────────────────────────────────────────
