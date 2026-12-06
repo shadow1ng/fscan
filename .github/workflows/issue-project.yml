@@ -7,6 +7,8 @@ on:
 env:
   PROJECT_URL: https://github.com/users/shadow1ng/projects/1
 
+permissions:
+  contents: read
 jobs:
   # Issue/PR 创建时添加到 Project，状态设为"要搞"
   add-to-project:
