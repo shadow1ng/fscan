@@ -302,6 +302,15 @@ func resolveState(state *common.State) *common.State {
 	return globalState.Load()
 }
 
+// sessionState 返回会话自己的 State；session 或其 State 为 nil 时返回 nil，
+// WithState 系列函数遇到 nil 会回退到全局 State（与不传 state 的旧行为一致）。
+func sessionState(session *common.ScanSession) *common.State {
+	if session == nil {
+		return nil
+	}
+	return session.State
+}
+
 // CacheServiceInfoWithState 缓存服务信息到指定 State
 func CacheServiceInfoWithState(state *common.State, host string, port int, serviceInfo *ServiceInfo) {
 	s := resolveState(state)
