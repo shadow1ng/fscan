@@ -84,8 +84,16 @@ func TestScanControllerPauseGateContextCancel(t *testing.T) {
 	}
 }
 
+// waitClockTick sleeps past the monotonic clock's granularity so that
+// time.Since(start) is guaranteed to be non-zero. On Windows the clock
+// advances in coarse steps (up to ~15.6ms), so an immediate read can be 0.
+func waitClockTick() {
+	time.Sleep(20 * time.Millisecond)
+}
+
 func TestScanControllerStatsWithoutState(t *testing.T) {
 	ctrl := newScanController()
+	waitClockTick()
 	stats := ctrl.Stats()
 	if stats.Duration <= 0 {
 		t.Fatal("duration should be positive")
@@ -127,6 +135,7 @@ func TestScanWithControllerCompletes(t *testing.T) {
 
 	ctrl, reportCh, errCh := scanner.ScanWithController(ctx, Target{Host: "127.0.0.1", Ports: []int{port}})
 
+	waitClockTick()
 	stats := ctrl.Stats()
 	if stats.Duration <= 0 {
 		t.Fatal("live stats duration should be positive")
