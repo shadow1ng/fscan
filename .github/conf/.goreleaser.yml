@@ -30,8 +30,6 @@ builds:
       - goos: darwin
         goarch: mipsle
       - goos: windows
-        goarch: arm64
-      - goos: windows
         goarch: arm
       - goos: windows
         goarch: mips
@@ -83,8 +81,6 @@ builds:
       - goos: darwin
         goarch: mipsle
       - goos: windows
-        goarch: arm64
-      - goos: windows
         goarch: arm
       - goos: windows
         goarch: mips
@@ -127,8 +123,6 @@ builds:
     ignore:
       - goos: darwin
         goarch: "386"
-      - goos: windows
-        goarch: arm64
     flags: [-trimpath]
     tags: [web]
     ldflags: -s -w -X github.com/shadow1ng/fscan/common.version={{ .Version }} -X github.com/shadow1ng/fscan/common.commit={{ .ShortCommit }} -X github.com/shadow1ng/fscan/common.date={{ .Date }}
@@ -137,8 +131,16 @@ builds:
 upx:
   - ids: [fscan, fscan-nolocal, fscan-web]
     enabled: true
-    goos: [windows, linux]
+    goos: [linux]
     goarch: [amd64, "386", arm64]
+    compress: "6"
+    brute: false
+    lzma: false
+  # UPX cannot pack Windows ARM64 PE files, so windows/arm64 ships uncompressed
+  - ids: [fscan, fscan-nolocal, fscan-web]
+    enabled: true
+    goos: [windows]
+    goarch: [amd64, "386"]
     compress: "6"
     brute: false
     lzma: false
@@ -232,7 +234,7 @@ release:
     | 平台 | 架构 |
     |------|------|
     | Linux | x64, x32, arm64, armv5, armv6, armv7, mips, mips64, mipsle |
-    | Windows | x64, x32 |
+    | Windows | x64, x32, arm64 |
     | macOS | x64, arm64 |
     | FreeBSD | x64, x32, arm64, armv5, armv6, armv7 |
     | Solaris | x64 |
