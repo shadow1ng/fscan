@@ -37,11 +37,6 @@ func (p *SNMPPlugin) Scan(ctx context.Context, info *common.HostInfo, session *c
 		found       []string
 	)
 	for _, community := range communities {
-		select {
-		case <-ctx.Done():
-			break
-		default:
-		}
 		if ctx.Err() != nil {
 			break
 		}
