@@ -1,0 +1,61 @@
+name: Windows ARM64
+
+# Kept out of per-PR CI to keep it fast: runs on demand and weekly only
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 3 * * 1'
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  test-windows-arm64:
+    name: Windows ARM64 Test & Build
+    runs-on: windows-11-arm
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.25'
+          cache: true
+
+      - name: Verify native ARM64 toolchain
+        run: |
+          go version
+          test "$(go env GOOS)/$(go env GOARCH)" = "windows/arm64"
+
+      - name: Run tests
+        # -race is not supported on windows/arm64, so it is omitted here
+        run: |
+          # Exclude third-party grdp library tests (same as the Linux job)
+          PKGS=$(go list ./... | grep -v '/libs/grdp/')
+          go test -vet=off $PKGS
+
+      - name: Web API regression tests
+        run: go test -vet=off -tags web ./web/...
+
+      - name: Build (CLI & Web)
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          go build -o fscan.exe .
+          go build -tags web -o fscan-web.exe .
+
+      - name: Smoke test
+        run: ./fscan.exe -list-plugins
