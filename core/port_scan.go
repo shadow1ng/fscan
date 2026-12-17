@@ -735,8 +735,9 @@ func processServiceResult(ctx context.Context, host string, port int, addr strin
 	// Banner 校正：nmap 指纹库可能将 MySQL 握手包的随机 salt 误匹配为其他服务
 	correctServiceByBanner(serviceInfo)
 
-	// 缓存指纹识别结果，供插件按服务类型匹配（解决非标准端口问题）
-	CacheServiceInfo(host, port, serviceInfo)
+	// 缓存指纹识别结果，供插件按服务类型匹配（解决非标准端口问题）。
+	// 写进本次会话的 State：插件派发时读的是它；进程级的全局 State 在并发 RunScan 时会被改指。
+	CacheServiceInfoWithState(sessionState(session), host, port, serviceInfo)
 
 	// 保存并输出服务信息
 	details := buildServiceDetails(port, serviceInfo)
@@ -806,14 +807,14 @@ func tryHTTPFallbackDetection(ctx context.Context, host string, port int, addr s
 		return false
 	}
 
-	// HTTP探测成功，标记为Web服务
+	// HTTP探测成功，标记为Web服务（同样写进本次会话的 State，原因见 processServiceResult）
 	webServiceInfo := &ServiceInfo{
 		Name:    "http",
 		Version: "",
 		Banner:  "",
 		Extras:  map[string]string{"detected_by": "http_probe"},
 	}
-	MarkAsWebService(host, port, webServiceInfo)
+	CacheServiceInfoWithState(sessionState(session), host, port, webServiceInfo)
 
 	// 保存HTTP服务结果
 	details := map[string]interface{}{
