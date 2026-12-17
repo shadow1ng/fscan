@@ -182,8 +182,6 @@ func (p *MongoDBPlugin) doMongoDBAuth(ctx context.Context, info *common.HostInfo
 
 const (
 	opMsg               uint32 = 2013
-	opQuery             uint32 = 2004
-	opReply             uint32 = 1
 	maxMongoMessageBody        = 1024 * 1024
 )
 

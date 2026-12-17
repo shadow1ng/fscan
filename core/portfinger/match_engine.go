@@ -53,9 +53,25 @@ func (p *Probe) parseMatchDirective(data, prefix string, isSoft bool) (Match, er
 
 	// versionInfo 格式是 "flags p/product/ v/version/ ..."
 	// flags 是正则表达式修饰符(如 s、i、si)，后面跟空格和版本信息字段
-	// 需要跳过 flags 部分，找到第一个空格开始的版本信息
+	var flagPrefix string
+	flagsPart := versionInfo
 	if idx := strings.Index(versionInfo, " "); idx != -1 {
+		flagsPart = versionInfo[:idx]
 		versionInfo = versionInfo[idx:]
+	} else {
+		versionInfo = ""
+	}
+	if flagsPart != "" {
+		hasI := strings.ContainsRune(flagsPart, 'i')
+		hasS := strings.ContainsRune(flagsPart, 's')
+		switch {
+		case hasI && hasS:
+			flagPrefix = "(?is)"
+		case hasI:
+			flagPrefix = "(?i)"
+		case hasS:
+			flagPrefix = "(?s)"
+		}
 	}
 
 	// 解码并编译正则表达式
@@ -64,8 +80,8 @@ func (p *Probe) parseMatchDirective(data, prefix string, isSoft bool) (Match, er
 		return match, decodeErr
 	}
 
-	// 将字节模式转换为 Go regexp 安全的字符串（处理高位字节）
-	safePattern := BytesToRegexSafeString(patternUnescaped)
+	// 将字节模式转换为 Go regexp 安全的字符串（处理高位字节），并保留 i/s 修饰符
+	safePattern := flagPrefix + BytesToRegexSafeString(patternUnescaped)
 	patternCompiled, compileErr := regexp.Compile(safePattern)
 	if compileErr != nil {
 		return match, compileErr

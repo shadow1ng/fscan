@@ -231,13 +231,18 @@ func buildScanSession(req ScanRequest) (common.HostInfo, *common.ScanSession, er
 		fv.ThreadNum = 600
 	}
 	fv.TimeoutSec = int64(req.Timeout)
-	if fv.TimeoutSec == 0 {
+	if fv.TimeoutSec <= 0 {
 		fv.TimeoutSec = 3
 	}
 	fv.ModuleThreadNum = req.ModuleThreadNum
 	if fv.ModuleThreadNum <= 0 {
 		fv.ModuleThreadNum = 20
 	}
+	fv.WebTimeout = 5
+	fv.MaxRedirects = 10
+	fv.ICMPRate = 0.1
+	fv.PocNum = 20
+	fv.MaxRetries = 3
 	fv.DisablePing = req.DisablePing
 	fv.DisableBrute = req.DisableBrute
 	fv.DisableSubnetProbe = req.DisableSubnetProbe
@@ -273,14 +278,12 @@ func (h *ScanHandler) Stop(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if atomic.LoadInt32(&h.state) != int32(ScanStateRunning) {
+	if !atomic.CompareAndSwapInt32(&h.state, int32(ScanStateRunning), int32(ScanStateStopping)) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{
 			"error": "no scan running",
 		})
 		return
 	}
-
-	atomic.StoreInt32(&h.state, int32(ScanStateStopping))
 
 	h.mu.Lock()
 	if h.cancelFn != nil {

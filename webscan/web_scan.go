@@ -33,10 +33,9 @@ const (
 
 // 错误定义
 var (
-	ErrInvalidURL    = errors.New(i18n.GetText("webscan_err_invalid_url"))
-	ErrEmptyTarget   = errors.New(i18n.GetText("webscan_err_empty_target"))
-	ErrPocNotFound   = errors.New(i18n.GetText("webscan_err_poc_not_found"))
-	ErrPocLoadFailed = errors.New(i18n.GetText("webscan_err_poc_load_failed"))
+	ErrInvalidURL  = errors.New(i18n.GetText("webscan_err_invalid_url"))
+	ErrEmptyTarget = errors.New(i18n.GetText("webscan_err_empty_target"))
+	ErrPocNotFound = errors.New(i18n.GetText("webscan_err_poc_not_found"))
 )
 
 //go:embed pocs

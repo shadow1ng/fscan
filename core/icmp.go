@@ -170,16 +170,6 @@ func handleAliveHosts(chanHosts chan string, hostslist []string, isPing bool, al
 
 // probeWithICMP 使用ICMP方式探测
 func probeWithICMP(ctx context.Context, hostslist []string, chanHosts chan string, aliveHosts *[]string, aliveHostsMu *sync.Mutex, config *common.Config, state *common.State, livewg *sync.WaitGroup) {
-	// 代理模式下自动禁用ICMP，直接降级为Ping
-	// ICMP在代理环境无法正常工作
-	if shouldDisableICMP() {
-		if !config.Output.Silent {
-			common.LogInfo(i18n.GetText("proxy_mode_disable_icmp"))
-		}
-		runPingContext(ctx, hostslist, chanHosts, livewg)
-		return
-	}
-
 	// 尝试监听本地ICMP
 	conn, err := icmp.ListenPacket("ip4:icmp", "0.0.0.0")
 	if err == nil {
@@ -203,15 +193,6 @@ func probeWithICMP(ctx context.Context, hostslist []string, chanHosts chan strin
 
 	// 降级使用ping探测
 	runPingContext(ctx, hostslist, chanHosts, livewg)
-}
-
-// shouldDisableICMP 检查是否应该禁用ICMP
-// 这是一个内部辅助函数，用于检查代理状态
-func shouldDisableICMP() bool {
-	// 尝试导入proxy包的状态检查（避免循环依赖）
-	// 实际实现中会通过全局配置检查
-	// 这里暂时返回false，实际集成时会正确处理
-	return false
 }
 
 // getOptimalTopCount 根据扫描规模智能决定显示数量

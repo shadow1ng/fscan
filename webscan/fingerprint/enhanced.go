@@ -483,9 +483,9 @@ func CalculateFaviconHashes(data []byte) FaviconHashes {
 		return FaviconHashes{}
 	}
 
-	// mmh3: base64编码后计算（Shodan/FOFA 标准）
-	b64 := base64.StdEncoding.EncodeToString(data)
-	mmh3Hash := mmh3Hash32([]byte(b64))
+	// mmh3: 按 Shodan/FOFA（Python base64.encodebytes）标准每 76 字符折行并附带尾换行后计算
+	b64 := encodeBase64Lines(data)
+	mmh3Hash := mmh3Hash32(b64)
 
 	// MD5: 直接计算原始数据
 	//nolint:gosec
@@ -495,6 +495,26 @@ func CalculateFaviconHashes(data []byte) FaviconHashes {
 		MMH3: fmt.Sprintf("%d", mmh3Hash),
 		MD5:  fmt.Sprintf("%x", md5Hash),
 	}
+}
+
+// encodeBase64Lines 按 RFC 2045 / Python base64.encodebytes 规范每 76 字符插入 '\n' 并以 '\n' 结尾
+func encodeBase64Lines(data []byte) []byte {
+	raw := base64.StdEncoding.EncodeToString(data)
+	if len(raw) == 0 {
+		return nil
+	}
+	const lineLen = 76
+	numLines := (len(raw) + lineLen - 1) / lineLen
+	out := make([]byte, 0, len(raw)+numLines)
+	for i := 0; i < len(raw); i += lineLen {
+		end := i + lineLen
+		if end > len(raw) {
+			end = len(raw)
+		}
+		out = append(out, raw[i:end]...)
+		out = append(out, '\n')
+	}
+	return out
 }
 
 // mmh3Hash32 计算 MurmurHash3 32位 hash（有符号整数）

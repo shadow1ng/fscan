@@ -360,7 +360,11 @@ func (p *WebTitlePlugin) detectProtocol(ctx context.Context, info *common.HostIn
 		// 第二优先级：基于服务名称特征判断（仅限服务识别阶段确定的https/ssl/tls）
 		// 注意：普通的"http"服务名不直接返回，因为可能是-u模式默认添加的协议
 		serviceName := strings.ToLower(serviceInfo.Name)
-		if common.ContainsAny(serviceName, "https-gm", "https", "ssl", "tls") {
+		if strings.Contains(serviceName, "https-gm") {
+			core.SetWebServiceProtocolWithState(state, host, port, "https-gm")
+			return "https-gm"
+		}
+		if common.ContainsAny(serviceName, "https", "ssl", "tls") {
 			core.SetWebServiceProtocolWithState(state, host, port, "https")
 			return "https"
 		}

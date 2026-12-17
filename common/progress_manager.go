@@ -578,30 +578,33 @@ func (pm *ProgressManager) startActivityIndicator() {
 		return
 	}
 
-	pm.activityTicker = time.NewTicker(activityUpdateInterval)
-	pm.stopActivityChan = make(chan struct{})
+	ticker := time.NewTicker(activityUpdateInterval)
+	stopCh := make(chan struct{})
+	pm.activityTicker = ticker
+	pm.stopActivityChan = stopCh
 
-	go func() {
+	go func(t *time.Ticker, stop <-chan struct{}) {
 		for {
 			select {
-			case <-pm.activityTicker.C:
+			case <-t.C:
 				// 只有在活跃状态下才更新指示器
 				if pm.isActive.Load() && pm.enabled {
 					pm.mu.Lock()
 					pm.spinnerIndex = (pm.spinnerIndex + 1) % len(spinnerChars)
+					lastAct := pm.lastActivity
 					pm.mu.Unlock()
 
 					// 只有在长时间没有进度更新时才重新渲染
 					// 这样可以避免频繁更新时的性能问题
-					if time.Since(pm.lastActivity) > 2*time.Second {
+					if time.Since(lastAct) > 2*time.Second {
 						pm.renderProgress()
 					}
 				}
-			case <-pm.stopActivityChan:
+			case <-stop:
 				return
 			}
 		}
-	}()
+	}(ticker, stopCh)
 }
 
 // stopActivityIndicator 停止活跃指示器

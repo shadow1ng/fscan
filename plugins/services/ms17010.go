@@ -180,7 +180,7 @@ func aesDecrypt(crypted string, key string) (string, error) {
 		return "", fmt.Errorf("%s: %w", i18n.GetText("ms17010_aes_cipher_failed"), err)
 	}
 
-	if len(cryptedBytes) < aes.BlockSize {
+	if len(cryptedBytes) < aes.BlockSize || len(cryptedBytes)%aes.BlockSize != 0 {
 		return "", fmt.Errorf("%s", i18n.GetText("ms17010_ciphertext_too_short"))
 	}
 
@@ -189,7 +189,7 @@ func aesDecrypt(crypted string, key string) (string, error) {
 
 	// 移除PKCS7填充
 	padding := int(cryptedBytes[len(cryptedBytes)-1])
-	if padding > len(cryptedBytes) || padding > aes.BlockSize {
+	if padding == 0 || padding > len(cryptedBytes) || padding > aes.BlockSize {
 		return "", fmt.Errorf("%s", i18n.GetText("ms17010_invalid_padding"))
 	}
 

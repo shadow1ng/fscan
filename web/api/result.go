@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/shadow1ng/fscan/common/i18n"
+	"github.com/shadow1ng/fscan/common/output"
 	_ "modernc.org/sqlite"
 )
 
@@ -105,18 +106,37 @@ func (s *ResultStore) Add(result interface{}) *ResultItem {
 		Details: result,
 	}
 
-	// 解析结果字段
-	if m, ok := result.(map[string]interface{}); ok {
-		if t, ok := m["type"].(string); ok {
+	// 解析结果字段（同时兼容新会话 *output.ScanResult 与旧 map[string]interface{} 格式）
+	switch r := result.(type) {
+	case *output.ScanResult:
+		if r != nil {
+			if !r.Time.IsZero() {
+				item.Time = r.Time
+			}
+			item.Type = strings.ToLower(string(r.Type))
+			item.Target = r.Target
+			item.Status = r.Status
+			if r.Details != nil {
+				item.Details = r.Details
+				if port, ok := r.Details["port"]; ok {
+					if target := targetWithDetailsPort(item.Target, port); target != "" {
+						item.Target = target
+					}
+				}
+				item.Status = buildStatusFromDetails(item.Type, item.Status, r.Details)
+			}
+		}
+	case map[string]interface{}:
+		if t, ok := r["type"].(string); ok {
 			item.Type = strings.ToLower(t)
 		}
-		if target, ok := m["target"].(string); ok {
+		if target, ok := r["target"].(string); ok {
 			item.Target = target
 		}
-		if status, ok := m["status"].(string); ok {
+		if status, ok := r["status"].(string); ok {
 			item.Status = status
 		}
-		if details, ok := m["details"].(map[string]interface{}); ok {
+		if details, ok := r["details"].(map[string]interface{}); ok {
 			item.Details = details
 			if port, ok := details["port"]; ok {
 				if target := targetWithDetailsPort(item.Target, port); target != "" {

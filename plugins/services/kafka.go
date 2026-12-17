@@ -332,11 +332,6 @@ func (p *KafkaPlugin) identifyService(ctx context.Context, info *common.HostInfo
 	_, err = kafkaRecv(conn)
 	if err != nil {
 		state.IncrementTCPFailedPacketCount()
-		if p.isKafkaError(err) {
-			banner := i18n.GetText("kafka_auth_required")
-			session.LogSuccess(i18n.Tr("kafka_service", target, banner))
-			return &ScanResult{Type: plugins.ResultTypeService, Success: true, Service: "kafka", Banner: banner}
-		}
 		return &ScanResult{Success: false, Service: "kafka", Error: fmt.Errorf("%s", i18n.Tr("service_not_identified", "Kafka"))}
 	}
 	state.IncrementTCPSuccessPacketCount()
@@ -344,14 +339,6 @@ func (p *KafkaPlugin) identifyService(ctx context.Context, info *common.HostInfo
 	banner := "Kafka"
 	session.LogSuccess(i18n.Tr("kafka_service", target, banner))
 	return &ScanResult{Type: plugins.ResultTypeService, Success: true, Service: "kafka", Banner: banner}
-}
-
-func (p *KafkaPlugin) isKafkaError(err error) bool {
-	if err == nil {
-		return false
-	}
-	// 连接成功后读不到数据 -> 需要认证的 Kafka
-	return true
 }
 
 func init() {

@@ -147,6 +147,9 @@ func (p *LDAPPlugin) tryHashAuth(ctx context.Context, info *common.HostInfo, ses
 
 			result := p.doNTLMHashAuth(ctx, info, domain, user, hash, session)
 			if result.Success {
+				if result.Conn != nil {
+					_ = result.Conn.Close()
+				}
 				// 截断 hash 用于显示
 				displayHash := hash
 				if len(hash) > 16 {
@@ -210,16 +213,20 @@ func (p *LDAPPlugin) connectLDAP(ctx context.Context, info *common.HostInfo, ses
 	resultChan := make(chan result, 1)
 
 	go func() {
-		tcpConn, err := session.DialTCP(ctx, "tcp", target, session.Config.ModuleTimeout())
-		if err != nil {
-			resultChan <- result{nil, err}
-			return
-		}
-
 		var conn *ldaplib.Conn
-		if info.Port == 636 {
-			conn = ldaplib.NewConn(tcpConn, true)
+		if info.Port == 636 || info.Port == 3269 {
+			tlsConn, dialErr := dialServiceTLS(ctx, session, target, session.Config.ModuleTimeout())
+			if dialErr != nil {
+				resultChan <- result{nil, dialErr}
+				return
+			}
+			conn = ldaplib.NewConn(tlsConn, true)
 		} else {
+			tcpConn, dialErr := session.DialTCP(ctx, "tcp", target, session.Config.ModuleTimeout())
+			if dialErr != nil {
+				resultChan <- result{nil, dialErr}
+				return
+			}
 			conn = ldaplib.NewConn(tcpConn, false)
 		}
 		conn.SetTimeout(session.Config.ModuleTimeout())
