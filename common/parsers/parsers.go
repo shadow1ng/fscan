@@ -225,8 +225,14 @@ func ReadLinesFromFile(filename string) ([]string, error) {
 	var lines []string
 	scanner := bufio.NewScanner(file)
 	scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
+	firstLine := true
 	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
+		raw := scanner.Text()
+		if firstLine {
+			raw = strings.TrimPrefix(raw, "\uFEFF")
+			firstLine = false
+		}
+		line := strings.TrimSpace(raw)
 		if line != "" && !strings.HasPrefix(line, "#") {
 			lines = append(lines, line)
 		}

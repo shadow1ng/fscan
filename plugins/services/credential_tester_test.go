@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"runtime"
 	"sync/atomic"
@@ -722,6 +723,39 @@ func TestRetryLogic_AuthErrorNoRetry(t *testing.T) {
 	// 认证错误只应该尝试1次
 	if attempts.Load() != 1 {
 		t.Errorf("认证错误不应该重试，实际尝试了 %d 次", attempts.Load())
+	}
+}
+
+func TestThrottleErrorsDoNotTriggerNetworkCircuitBreaker(t *testing.T) {
+	creds := make([]Credential, 7)
+	for i := range creds {
+		creds[i] = Credential{Username: "root", Password: fmt.Sprintf("pass-%d", i)}
+	}
+
+	authFn := func(ctx context.Context, cred Credential) *AuthResult {
+		if cred.Password == "pass-6" {
+			return &AuthResult{Success: true}
+		}
+		return &AuthResult{
+			Success:   false,
+			ErrorType: ErrorTypeThrottle,
+			Error:     errors.New("ssh: handshake failed: EOF"),
+		}
+	}
+
+	cfg := ConcurrentTestConfig{
+		Concurrency:             1,
+		MaxRetries:              1,
+		RetryDelay:              time.Millisecond,
+		MaxConsecutiveNetErrors: 3,
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	res := TestCredentialsConcurrently(ctx, creds, authFn, "ssh", cfg)
+	if res == nil || !res.Success || res.Password != "pass-6" {
+		t.Fatalf("TestCredentialsConcurrently() = %#v, want success with pass-6 after throttle errors", res)
 	}
 }
 

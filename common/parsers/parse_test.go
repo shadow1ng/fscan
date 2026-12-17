@@ -1340,3 +1340,20 @@ func min(a, b int) int {
 	}
 	return b
 }
+
+func TestReadLinesFromFileStripsUTF8BOM(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "passwords.txt")
+	content := "\uFEFF123456\r\nadmin\r\n# comment\r\npassword\n"
+	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := ReadLinesFromFile(path)
+	if err != nil {
+		t.Fatalf("ReadLinesFromFile() error = %v", err)
+	}
+	want := []string{"123456", "admin", "password"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("ReadLinesFromFile() = %#v, want %#v", got, want)
+	}
+}

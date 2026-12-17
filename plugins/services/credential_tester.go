@@ -350,6 +350,7 @@ func testCredentialWithRetry(
 	serviceName string,
 	testConfig ConcurrentTestConfig,
 ) (*ScanResult, ErrorType) {
+	lastErrType := ErrorTypeNetwork
 	for attempt := 0; attempt < testConfig.MaxRetries; attempt++ {
 		// 检查是否应该停止
 		select {
@@ -367,6 +368,7 @@ func testCredentialWithRetry(
 				Error:     fmt.Errorf("auth function returned nil result"),
 			}
 		}
+		lastErrType = result.ErrorType
 
 		if result.Success {
 			if result.Conn != nil {
@@ -399,7 +401,7 @@ func testCredentialWithRetry(
 			}
 		}
 	}
-	return nil, ErrorTypeNetwork
+	return nil, lastErrType
 }
 
 // =============================================================================
