@@ -410,12 +410,12 @@ func escapeCELStringLiteral(s string) string {
 
 // XrayPoc xray POC结构
 type XrayPoc struct {
-	Name       string                 `yaml:"name"`
-	Transport  string                 `yaml:"transport"`
-	Set        map[string]interface{} `yaml:"set"`
-	Rules      map[string]XrayRule    `yaml:"rules"`
-	Expression string                 `yaml:"expression"`
-	Detail     Detail                 `yaml:"detail"`
+	Name       string              `yaml:"name"`
+	Transport  string              `yaml:"transport"`
+	Set        yaml.MapSlice       `yaml:"set"`
+	Rules      map[string]XrayRule `yaml:"rules"`
+	Expression string              `yaml:"expression"`
+	Detail     Detail              `yaml:"detail"`
 }
 
 // XrayRule xray规则结构
@@ -462,13 +462,13 @@ func (x *XrayPocAdapter) ToFscanPoc() (*Poc, error) {
 		Detail: x.Detail,
 	}
 
-	// xray的set字段转换
+	// xray的set字段转换（保序，避免变量间依赖因 map 遍历随机而失败）
 	if len(x.Set) > 0 {
 		poc.Set = make(StrMap, 0, len(x.Set))
-		for k, v := range x.Set {
+		for _, item := range x.Set {
 			poc.Set = append(poc.Set, StrItem{
-				Key:   k,
-				Value: fmt.Sprintf("%v", v),
+				Key:   fmt.Sprintf("%v", item.Key),
+				Value: fmt.Sprintf("%v", item.Value),
 			})
 		}
 	}
@@ -526,9 +526,9 @@ type AfrogPoc struct {
 		Tags        string         `yaml:"tags"`
 		Created     string         `yaml:"created"`
 	} `yaml:"info"`
-	Set        map[string]interface{} `yaml:"set"`
-	Rules      map[string]XrayRule    `yaml:"rules"` // 复用 xray 的 rule 结构
-	Expression string                 `yaml:"expression"`
+	Set        yaml.MapSlice       `yaml:"set"`
+	Rules      map[string]XrayRule `yaml:"rules"` // 复用 xray 的 rule 结构
+	Expression string              `yaml:"expression"`
 }
 
 // AfrogPocAdapter afrog格式适配器
@@ -569,13 +569,13 @@ func (a *AfrogPocAdapter) ToFscanPoc() (*Poc, error) {
 		},
 	}
 
-	// afrog的set字段转换
+	// afrog的set字段转换（保序，避免变量间依赖因 map 遍历随机而失败）
 	if len(a.Set) > 0 {
 		poc.Set = make(StrMap, 0, len(a.Set))
-		for k, v := range a.Set {
+		for _, item := range a.Set {
 			poc.Set = append(poc.Set, StrItem{
-				Key:   k,
-				Value: fmt.Sprintf("%v", v),
+				Key:   fmt.Sprintf("%v", item.Key),
+				Value: fmt.Sprintf("%v", item.Value),
 			})
 		}
 	}

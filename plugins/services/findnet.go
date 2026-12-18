@@ -159,8 +159,8 @@ func (p *FindNetPlugin) performNetworkDiscovery(conn net.Conn) (*NetworkInfo, er
 		return nil, fmt.Errorf("%s: %w", i18n.GetText("findnet_rpc_response2_failed"), err)
 	}
 
-	// 解析响应数据
-	responseData := reply[42:]
+	// 解析响应数据（仅切片实际读取的 n 字节，避免混入上次响应残留）
+	responseData := reply[42:n]
 
 	// 查找响应结束标记
 	for i := 0; i < len(responseData)-5; i++ {

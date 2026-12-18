@@ -83,11 +83,41 @@ func (ps *ProjectStore) save(p *ProjectCache) error {
 	return os.WriteFile(filepath.Join(ps.dir, p.ID+".json"), data, 0640)
 }
 
+func cloneProjectCache(p *ProjectCache) *ProjectCache {
+	if p == nil {
+		return nil
+	}
+	cp := *p
+	cp.Hosts = make(map[string]int64, len(p.Hosts))
+	for k, v := range p.Hosts {
+		cp.Hosts[k] = v
+	}
+	cp.Ports = make(map[string]int64, len(p.Ports))
+	for k, v := range p.Ports {
+		cp.Ports[k] = v
+	}
+	cp.Results = append([]ResultItem(nil), p.Results...)
+	return &cp
+}
+
+func isValidProjectID(id string) bool {
+	if id == "" || len(id) > 64 {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+			return false
+		}
+	}
+	return true
+}
+
 // Get 获取项目
 func (ps *ProjectStore) Get(id string) *ProjectCache {
 	ps.mu.RLock()
 	defer ps.mu.RUnlock()
-	return ps.projects[id]
+	return cloneProjectCache(ps.projects[id])
 }
 
 // List 列出所有项目
@@ -96,7 +126,7 @@ func (ps *ProjectStore) List() []*ProjectCache {
 	defer ps.mu.RUnlock()
 	list := make([]*ProjectCache, 0, len(ps.projects))
 	for _, p := range ps.projects {
-		list = append(list, p)
+		list = append(list, cloneProjectCache(p))
 	}
 	return list
 }
@@ -125,6 +155,9 @@ func (ps *ProjectStore) Create(name string) (*ProjectCache, error) {
 
 // Delete 删除项目
 func (ps *ProjectStore) Delete(id string) error {
+	if !isValidProjectID(id) {
+		return fmt.Errorf("invalid project id")
+	}
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
 	delete(ps.projects, id)

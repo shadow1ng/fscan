@@ -125,9 +125,12 @@ func (p *CassandraPlugin) doCassandraAuth(ctx context.Context, info *common.Host
 		if cred.Username == "" && cred.Password == "" {
 			return &AuthResult{Success: false, ErrorType: ErrorTypeAuth, Error: fmt.Errorf("authentication required")}
 		}
-		// SASL PLAIN: \x00username\x00password
+		// SASL PLAIN: CQL [bytes] 格式 = [4B len] + \x00username\x00password
 		saslToken := []byte("\x00" + cred.Username + "\x00" + cred.Password)
-		if err := cqlSend(conn, cqlOpAuthRsp, saslToken); err != nil {
+		authPayload := make([]byte, 4+len(saslToken))
+		binary.BigEndian.PutUint32(authPayload[0:4], uint32(len(saslToken)))
+		copy(authPayload[4:], saslToken)
+		if err := cqlSend(conn, cqlOpAuthRsp, authPayload); err != nil {
 			state.IncrementTCPFailedPacketCount()
 			return &AuthResult{Success: false, ErrorType: ErrorTypeNetwork, Error: err}
 		}
@@ -148,8 +151,8 @@ func (p *CassandraPlugin) doCassandraAuth(ctx context.Context, info *common.Host
 
 	// Step 4: 发送测试查询
 	queryBody := cqlLongString("SELECT cluster_name FROM system.local")
-	// 添加 consistency level (ONE=1)
-	queryBody = append(queryBody, 0x00, 0x01) // flags=0, consistency=ONE
+	// CQL v4 QUERY 参数: [2B consistency=ONE(1)] [1B flags=0]
+	queryBody = append(queryBody, 0x00, 0x01, 0x00)
 	if err := cqlSend(conn, cqlOpQuery, queryBody); err != nil {
 		state.IncrementTCPFailedPacketCount()
 		return &AuthResult{Success: false, ErrorType: ErrorTypeNetwork, Error: err}
@@ -290,8 +293,8 @@ func (p *CassandraPlugin) tryNoAuthConnection(ctx context.Context, info *common.
 		return nil
 	}
 
-	// QUERY test
-	queryBody := append(cqlLongString("SELECT cluster_name FROM system.local"), 0x00, 0x01)
+	// QUERY test: [long string] [2B consistency=ONE] [1B flags=0]
+	queryBody := append(cqlLongString("SELECT cluster_name FROM system.local"), 0x00, 0x01, 0x00)
 	if err := cqlSend(conn, cqlOpQuery, queryBody); err != nil {
 		return nil
 	}

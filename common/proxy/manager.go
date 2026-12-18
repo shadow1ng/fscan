@@ -313,7 +313,29 @@ func (s *socks5Dialer) DialContext(ctx context.Context, network, address string)
 	dialCtx, cancel := context.WithTimeout(ctx, s.config.Timeout)
 	defer cancel()
 
-	// 使用goroutine处理拨号，以支持取消
+	// 优先使用支持 context 的拨号器（x/net/proxy 的 socks5 实现了 ContextDialer），
+	// 避免 SOCKS5 握手挂住时泄漏后台 goroutine 和底层 FD。
+	if cd, ok := s.dialer.(proxy.ContextDialer); ok {
+		conn, err := cd.DialContext(dialCtx, network, address)
+		duration := time.Since(start)
+		s.stats.setLastConnectTime(start)
+		if err != nil {
+			s.stats.addFailed(1)
+			s.stats.setLastError(err.Error())
+			if dialCtx.Err() != nil {
+				return nil, NewProxyError(ErrTypeTimeout, ErrMsgSOCKS5ConnTimeout, ErrCodeSOCKS5ConnTimeout, dialCtx.Err())
+			}
+			return nil, NewProxyError(ErrTypeConnection, ErrMsgSOCKS5ConnFailed, ErrCodeSOCKS5ConnFailed, err)
+		}
+		s.stats.addActive(1)
+		s.updateAverageConnectTime(duration)
+		return &trackedConn{
+			Conn:  conn,
+			stats: s.stats,
+		}, nil
+	}
+
+	// 兜底：不支持 ContextDialer 的自定义拨号器
 	connChan := make(chan struct {
 		conn net.Conn
 		err  error

@@ -616,9 +616,16 @@ func ParseResponse(oResp *http.Response) (*Response, error) {
 		ContentType: oResp.Header.Get("Content-Type"),
 	}
 
-	// 复制响应头，合并多值头部为分号分隔的字符串
+	// 复制响应头，合并多值头部为分号分隔的字符串；同时写入小写键兼容 POC 中不规范的小写 header 访问
 	for k := range oResp.Header {
-		resp.Headers[k] = strings.Join(oResp.Header.Values(k), ";")
+		val := strings.Join(oResp.Header.Values(k), ";")
+		resp.Headers[k] = val
+		lower := strings.ToLower(k)
+		if lower != k {
+			if _, exists := resp.Headers[lower]; !exists {
+				resp.Headers[lower] = val
+			}
+		}
 	}
 
 	// 读取并解析响应体

@@ -43,14 +43,6 @@ type Task struct {
 	Poc *Poc          // POC检测脚本
 }
 
-// VulnResult 漏洞结果结构体
-type VulnResult struct {
-	Poc     *Poc                   // POC脚本
-	VulName string                 // 漏洞名称
-	Target  string                 // 目标URL
-	Details map[string]interface{} // 详细信息
-}
-
 // POCContext POC执行上下文配置
 // 显式传递配置
 type POCContext struct {
@@ -444,8 +436,8 @@ func clusterpoc(oReq *http.Request, p *Poc, variableMap map[string]interface{}, 
 	for ruleIndex, rule := range p.Rules {
 		// 检查是否需要进行参数Fuzz测试
 		if !isFuzz(rule, p.Sets) {
-			// 不需要Fuzz,直接发送请求
-			success, err = clustersend(oReq, variableMap, req, env, rule, pocCtx.Session, progCache)
+			// 不需要Fuzz,直接发送请求（深拷贝 rule.Headers 防止污染全局 POC 缓存及并发 map 写崩溃）
+			success, err = clustersend(oReq, variableMap, req, env, cloneRules(rule), pocCtx.Session, progCache)
 			if err != nil {
 				return false, err
 			}
@@ -922,6 +914,11 @@ func evalset(env *cel.Env, variableMap map[string]interface{}, k string, express
 
 // evalset1 执行CEL表达式的简化版本
 func evalset1(env *cel.Env, variableMap map[string]interface{}, k string, expression string) (string, error) {
+	// 空字符串直接保留为空值，避免送入 Evaluate 被当作空表达式返回 "true"
+	if expression == "" {
+		variableMap[k] = ""
+		return "", nil
+	}
 	// 纯字面量字符串（无函数调用、运算符、变量引用）直接当值用，跳过 CEL 编译
 	// 避免 sets 中的 "sql"、"database" 等被当成 CEL 变量引用产生大量错误日志
 	if isPlainLiteral(expression, variableMap) {
@@ -938,7 +935,7 @@ func evalset1(env *cel.Env, variableMap map[string]interface{}, k string, expres
 }
 
 // isPlainLiteral 判断表达式是否是纯字面量值（不需要 CEL 求值）
-// 排除法：含 CEL 语法特征（括号、运算符、引号）的需要走 CEL，其余当字面量
+// 排除法：含 CEL 语法特征（括号、运算符、引号、成员访问）的需要走 CEL，其余当字面量
 func isPlainLiteral(expr string, variableMap map[string]interface{}) bool {
 	if expr == "" {
 		return false
@@ -946,6 +943,16 @@ func isPlainLiteral(expr string, variableMap map[string]interface{}) bool {
 	// 如果是已声明的变量引用，必须走 CEL 求值
 	if _, exists := variableMap[expr]; exists {
 		return false
+	}
+	// 成员访问表达式（如 request.url.host、reverse.url、已声明变量.字段）必须走 CEL 求值
+	if dot := strings.IndexByte(expr, '.'); dot > 0 {
+		root := expr[:dot]
+		if root == "request" || root == "response" || root == "reverse" {
+			return false
+		}
+		if _, exists := variableMap[root]; exists {
+			return false
+		}
 	}
 	// Base64/JWT 常量常包含 +、/、= 或 .，这些字符在 CEL 中也是语法符号。
 	// 先识别编码值，避免把密钥和令牌误当成表达式编译。

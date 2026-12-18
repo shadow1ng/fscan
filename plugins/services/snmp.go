@@ -27,40 +27,25 @@ func (p *SNMPPlugin) Scan(ctx context.Context, info *common.HostInfo, session *c
 
 	target := info.Target()
 
-	result := p.probe(ctx, target, "public", timeout, session)
-	if result == nil {
-		return &ScanResult{Success: false, Service: "snmp"}
-	}
-
-	session.LogVuln(fmt.Sprintf("SNMP %s %s", target, result.Banner))
-
-	if config.DisableBrute {
-		return result
-	}
-
 	communities := p.buildCommunityList(config)
-	alreadyProbed := "public"
-	var found []string
-	// 首次 probe 已确认服务存活，后续 community 用更短超时 + 连续失败快速退出
-	bruteTimeout := 3 * time.Second
-	consecutiveFails := 0
+	if config.DisableBrute {
+		communities = []string{"public"}
+	}
+
+	var (
+		firstBanner string
+		found       []string
+	)
 	for _, community := range communities {
-		if community == alreadyProbed {
-			continue
-		}
-		select {
-		case <-ctx.Done():
-			return result
-		default:
-		}
-		if consecutiveFails >= 3 {
+		if ctx.Err() != nil {
 			break
 		}
-		if r := p.probe(ctx, target, community, bruteTimeout, session); r != nil && r.Success {
+		if r := p.probe(ctx, target, community, timeout, session); r != nil && r.Success {
+			if firstBanner == "" {
+				firstBanner = r.Banner
+				session.LogVuln(fmt.Sprintf("SNMP %s %s", target, r.Banner))
+			}
 			found = append(found, community)
-			consecutiveFails = 0
-		} else {
-			consecutiveFails++
 		}
 	}
 
@@ -70,10 +55,10 @@ func (p *SNMPPlugin) Scan(ctx context.Context, info *common.HostInfo, session *c
 			Type:     plugins.ResultTypeCredential,
 			Service:  "snmp",
 			Password: strings.Join(found, ","),
-			Banner:   result.Banner,
+			Banner:   firstBanner,
 		}
 	}
-	return result
+	return &ScanResult{Success: false, Service: "snmp"}
 }
 
 func (p *SNMPPlugin) probe(ctx context.Context, target, community string, timeout time.Duration, session *common.ScanSession) *ScanResult {

@@ -216,7 +216,7 @@ func (s *fileHostSource) Next() (string, bool, error) {
 			}
 			return "", false, nil
 		}
-		line := strings.TrimSpace(s.scanner.Text())
+		line := strings.TrimSpace(strings.TrimPrefix(s.scanner.Text(), "\uFEFF"))
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}

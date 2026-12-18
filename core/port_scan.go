@@ -863,12 +863,15 @@ const subnetProbeConcurrency = 500
 //	阶段 1（快速）：对每个子网的 .1/.254 网关做多端口探测，命中即标记存活
 //	阶段 2（兜底）：未命中的子网，逐主机单端口轮换扫描
 func probeSubnets(ctx context.Context, hosts []string, timeout time.Duration, session *common.ScanSession) []string {
-	// 按 /24 分组
+	// 按 /24 分组（仅对合法 IPv4 做网段预筛；IPv6 与域名直接保留，避免误丢）
 	subnets := make(map[string][]string)
+	var passthrough []string
 	for _, h := range hosts {
 		prefix := subnetPrefix(h)
 		if prefix != "" {
 			subnets[prefix] = append(subnets[prefix], h)
+		} else {
+			passthrough = append(passthrough, h)
 		}
 	}
 
@@ -952,12 +955,17 @@ done:
 	aliveSubnets.Range(func(_, _ interface{}) bool { aliveCount++; return true })
 
 	if aliveCount == 0 {
-		return nil
+		return passthrough
 	}
 
 	result := make([]string, 0, len(hosts))
 	for _, h := range hosts {
-		if _, alive := aliveSubnets.Load(subnetPrefix(h)); alive {
+		prefix := subnetPrefix(h)
+		if prefix == "" {
+			result = append(result, h)
+			continue
+		}
+		if _, alive := aliveSubnets.Load(prefix); alive {
 			result = append(result, h)
 		}
 	}
@@ -967,11 +975,15 @@ done:
 	return result
 }
 
-// subnetPrefix 提取 IP 的 /24 前缀（如 "10.1.1"）
-func subnetPrefix(ip string) string {
-	lastDot := strings.LastIndex(ip, ".")
-	if lastDot <= 0 {
+// subnetPrefix 仅对合法 IPv4 提取 /24 前缀（如 "10.1.1"）；IPv6 和域名返回空串。
+func subnetPrefix(host string) string {
+	ip := net.ParseIP(host)
+	if ip == nil {
 		return ""
 	}
-	return ip[:lastDot]
+	v4 := ip.To4()
+	if v4 == nil {
+		return ""
+	}
+	return fmt.Sprintf("%d.%d.%d", v4[0], v4[1], v4[2])
 }
